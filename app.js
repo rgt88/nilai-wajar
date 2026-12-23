@@ -115,7 +115,7 @@ function renderNotices() {
   const days = (Date.now() - new Date(meta.last_updated)) / 864e5;
   if (days > 4) parts.push(`This data is ${Math.floor(days)} days old. Check the Actions tab in your repository.`);
   if (meta.stale.length) parts.push(`Last update failed for ${meta.stale.join(", ")}; older figures are shown.`);
-  if (meta.withheld.length) parts.push(`Fair value withheld for ${meta.withheld.join(", ")} because the source data failed a check.`);
+  if (meta.withheld.length) parts.push(`Ratings and key figures are hidden for ${meta.withheld.join(", ")} because the source data failed a check.`);
   if (meta.manual.rejected.length) parts.push(`${meta.manual.rejected.length} manual ${meta.manual.rejected.length === 1 ? "figure was" : "figures were"} rejected; reasons are at the bottom of this page.`);
   if (meta.manual.due.length) parts.push(`Manual figures are due for an update: ${meta.manual.due.join(", ")}.`);
   const failed = Object.keys(meta.failed || {}).map((t) => t.replace(".JK", ""));
@@ -146,16 +146,16 @@ function renderMeta() {
 /* ================= 3. Screener ================= */
 const COLUMNS = [
   { key: "code", label: "Stock", get: (s) => s.code, text: true, cell: (s) => `
-      <a href="#/${s.code}" class="stock-link">${snowflake(s.snowflake.scores, s.snowflake.total)}
+      <a href="#/${s.code}" class="stock-link">${s.withheld ? `<svg class="flake" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"><circle cx="20" cy="20" r="19"/></svg>` : snowflake(s.snowflake.scores, s.snowflake.total)}
         <span><b>${s.code}</b><small>${esc(s.name)}</small></span></a>` },
   { key: "price", label: "Price", get: (s) => s.price, cell: (s) => `
       ${rp(s.price)}<small class="${moveClass(s.change)}">${signed(s.change)}</small>` },
   { key: "upside", label: "Upside", get: (s) => s.valuation.upside, cell: (s) => `
       <span class="${moveClass(s.valuation.upside)}">${signed(s.valuation.upside, 0)}</span>${stars(s.valuation.stars)}` },
   { key: "fair", label: "Fair value", get: (s) => s.valuation.fair_value, cell: (s) => rp(s.valuation.fair_value) },
-  { key: "score", label: "Snowflake", get: (s) => s.snowflake.total, cell: (s) => `${s.snowflake.total}/30` },
-  { key: "moat", label: "Moat", get: (s) => s.moat.score, cell: (s) => s.moat.rating.replace(" Moat", "") },
-  { key: "risk", label: "Uncertainty", get: (s) => -RISK.indexOf(s.uncertainty.rating), cell: (s) => s.uncertainty.rating },
+  { key: "score", label: "Snowflake", get: (s) => (s.withheld ? null : s.snowflake.total), cell: (s) => (s.withheld ? DASH : `${s.snowflake.total}/30`) },
+  { key: "moat", label: "Moat", get: (s) => (s.withheld ? null : s.moat.score), cell: (s) => (s.withheld ? DASH : s.moat.rating.replace(" Moat", "")) },
+  { key: "risk", label: "Uncertainty", get: (s) => (s.withheld ? null : -RISK.indexOf(s.uncertainty.rating)), cell: (s) => (s.withheld ? DASH : s.uncertainty.rating) },
   { key: "yield", label: "Yield", get: (s) => s.stats.dividend_yield, cell: (s) => pct(s.stats.dividend_yield) },
   { key: "pe", label: "P/E", get: (s) => s.stats.pe, low: true, cell: (s) => times(s.stats.pe) },
   { key: "pb", label: "P/B", get: (s) => s.stats.pb, low: true, cell: (s) => times(s.stats.pb) },
@@ -177,6 +177,7 @@ function visibleStocks() {
     (state.tab === "all" || (state.tab === "watch" ? state.watch.has(s.code) : s.model === state.tab)) &&
     (!q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) &&
     (!f("status") || s.valuation.status === f("status")) &&
+    (!s.withheld || !(f("moat") || f("risk") || f("yield") || f("score"))) &&
     (!f("moat") || s.moat.rating === "Wide Moat" || s.moat.rating === f("moat")) &&
     (!f("risk") || RISK.indexOf(s.uncertainty.rating) <= +f("risk")) &&
     (!f("yield") || (s.stats.dividend_yield || 0) >= +f("yield")) &&
@@ -260,7 +261,7 @@ function snowflakeLarge(sf) {
 /** Two bars, last price and fair value, over the undervalued / fair / overvalued zones. */
 function gauge(s) {
   const v = s.valuation;
-  if (s.withheld) return `<p class="warn">Fair value is withheld because the source data looks wrong. ${esc(s.withheld)}. See Data checks for details.</p>`;
+  if (s.withheld) return `<p class="warn">The source data looks wrong, so the fair value, ratings and key figures are hidden. ${esc(s.withheld)}.</p>`;
   if (!has(v.fair_value)) return `<p>No fair value: the company has no positive earnings, cash flow or book value to work with.</p>`;
   const max = Math.max(1.6, Math.min(v.p_fv * 1.12, 2.4)); // the scale stops at 2,4 times fair value
   const at = (x) => `${(Math.min(x / max, 1) * 100).toFixed(2)}%`;
@@ -400,7 +401,7 @@ function renderDetail(s) {
   const outlook = s.dividend_outlook;
   const divLabels = s.dividends.map(([y], i, a) => (i === a.length - 1 ? `${y} so far` : String(y)));
 
-  const finance = [
+  const finance = s.withheld ? [] : [
     ["c-income", "Revenue and net income", [
       { label: "Revenue", data: f.revenue, color: BLUE }, { label: "Net income", data: f.ni, color: ORANGE }], ""],
     ["c-debt", "Debt and equity", [
@@ -426,11 +427,11 @@ function renderDetail(s) {
       <section class="panel fair">
         <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
         ${gauge(s)}${verdict(s)}
-        <details class="how"><summary>How this fair value is built</summary>${methodsBlock(s)}
-          ${s.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}</details>
+        ${s.withheld ? "" : `<details class="how"><summary>How this fair value is built</summary>${methodsBlock(s)}
+          ${s.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}</details>`}
       </section>
 
-      <section class="panel flake-panel">
+      ${s.withheld ? checksPanel(s) : `<section class="panel flake-panel">
         <div class="h-row"><h2>Snowflake</h2><b class="total">${s.snowflake.total}<small>/30</small></b></div>
         ${snowflakeLarge(s.snowflake)}
         <div class="rows">${checksBlock(s.snowflake)}</div>
@@ -440,7 +441,7 @@ function renderDetail(s) {
 
       <section class="panel wide"><h2>Key figures</h2>${statsBlock(s)}
         ${s.currency_note ? `<p class="hint">${esc(s.currency_note)}.</p>` : ""}
-        <p class="hint">Balance sheet as of ${date(s.balance_date)}.</p></section>
+        <p class="hint">Balance sheet as of ${date(s.balance_date)}.</p></section>`}
 
       <section class="panel chart wide">
         <div class="h-row"><h2>Price and fair value</h2><div class="seg" role="group" aria-label="Period">
@@ -458,7 +459,7 @@ function renderDetail(s) {
           <p class="outlook ${outlook.verdict === "Sustainable" ? "good" : "bad"}"><b>${outlook.verdict} at mid-cycle prices.</b>
           Average commodity earnings support a yield of about ${pct(outlook.mid_cycle_yield)}; the current yield is ${pct(outlook.current_yield)}.</p>` : "")
         : `<section class="panel"><h2>Dividend a share</h2><p class="hint">No dividends paid since ${s.dividends[0][0]}.</p></section>`}
-      ${checksPanel(s)}
+      ${s.withheld ? "" : checksPanel(s)}
     </div>`;
 
   drawCharts(s, finance, dividendSeries, years, divLabels);

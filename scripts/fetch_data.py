@@ -1283,15 +1283,22 @@ def dividend_outlook(m):
 # =====================================================================
 # 8. ASSEMBLING THE OUTPUT
 # =====================================================================
+def is_blocked(m):
+    """True when a serious data check failed, so nothing calculated from the data can be trusted."""
+    return any(c["block"] for c in m["checks"])
+
+
 def peer_stats(all_metrics, me):
     """Median multiples of the other stocks valued with the same model (needs 2 or more)."""
-    peers = [x for x in all_metrics if x["model"] == me["model"] and x is not me]
+    peers = [x for x in all_metrics if x["model"] == me["model"] and x is not me and not is_blocked(x)]
     return {k: median([x[k] for x in peers if x[k] and x[k] < 80], 2) for k in ("pe", "pb", "ev_ebitda")}
 
 
 def market_position(all_metrics, me):
     """'No. 1 of 6' by revenue when the stock is in the top third of its group."""
-    group = sorted((x for x in all_metrics if x["model"] == me["model"]), key=lambda x: -(x["revenue"] or 0))
+    if is_blocked(me):
+        return None
+    group = sorted((x for x in all_metrics if x["model"] == me["model"] and not is_blocked(x)), key=lambda x: -(x["revenue"] or 0))
     rank = group.index(me) + 1
     if len(group) >= 3 and rank <= max(1, round(len(group) / 3)):
         return f"no. {rank} of {len(group)} by revenue"
@@ -1330,7 +1337,7 @@ def export_stock(m, raw, A, peers, leader, market_pe):
     weekly = [(min(d, m["price_date"]), c) for d, c in sorted(raw["weekly"].items())[-260:]]
     pick = lambda *keys: {k: m.get(k) for k in keys}
     chart_years = m["years"][-4:]
-    return {
+    result = {
         "ticker": m["ticker"], "code": m["ticker"].removesuffix(".JK"), "name": m["name"],
         "model": m["model"], "model_label": MODELS[m["model"]], "industry": m["industry"],
         "manual": localise(manual.for_app(m["manual"], datetime.now(WIB).date())), "corrections": m["corrections"],
@@ -1359,6 +1366,12 @@ def export_stock(m, raw, A, peers, leader, market_pe):
         else localise(f"Reports in {m['fin_currency']}, converted at Rp {m['fx']:,.0f}"),
         "balance_date": m["balance_date"], "warnings": m["warnings"],
     }
+    if is_blocked(m):
+        # Show nothing that was calculated from data that failed a serious check.
+        result["stats"] = {k: None for k in result["stats"]}
+        result["market_cap"] = result["shares"] = result["dividend_outlook"] = None
+        result["financials"] = {k: [] for k in result["financials"]}
+    return result
 
 
 def build_outputs(stocks, cache, usd_idr, A, accepted):
@@ -1374,7 +1387,7 @@ def build_outputs(stocks, cache, usd_idr, A, accepted):
         except Exception as e:
             failed[cfg["ticker"]] = f"{e}"
             log(f"ERROR {cfg['ticker']}: {e}")
-    market_pe = median([m["pe"] for m in metrics if m["pe"]], 3)
+    market_pe = median([m["pe"] for m in metrics if m["pe"] and not is_blocked(m)], 3)
     leaders = {m["ticker"]: market_position(metrics, m) for m in metrics}
     peers = {m["ticker"]: peer_stats(metrics, m) for m in metrics}
     out = []
