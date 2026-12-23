@@ -94,7 +94,7 @@ PE_ANCHORS = [
     ("tobacco", 10.0), ("household", 18.0), ("packaged", 15.0), ("beverage", 16.0),
     ("farm", 10.0), ("drug", 18.0), ("pharma", 18.0), ("medical", 20.0),
     ("auto", 8.0), ("conglomerate", 8.0), ("retail", 14.0), ("department", 12.0),
-    ("building", 12.0), ("telecom", 13.0), ("computer distribution", 9.0),
+    ("building", 12.0), ("telecom", 13.0), ("utilities", 9.0), ("infrastructure operations", 10.0), ("computer distribution", 9.0),
 ]
 MODEL_DEFAULT_EV_EBITDA = {"cyclical": 5.5, "tech": 8.0, "consumer": 8.0, "property": 8.0}
 MODEL_DEFAULT_PE = {"cyclical": 8.0, "tech": 14.0, "consumer": 13.0, "property": 8.0, "bank": 10.0}
@@ -285,13 +285,17 @@ CASHFLOW_FIELDS = {
 }
 
 
+def is_rate_limit(e):
+    return "RateLimit" in type(e).__name__ or "429" in str(e) or "Too Many" in str(e)
+
+
 def with_retry(fn, label, attempts=4):
     """Run fn, backing off on errors. Yahoo rate-limits shared IPs such as GitHub's."""
     for i in range(1, attempts + 1):
         try:
             return fn()
         except Exception as e:  # yfinance raises many different exception types
-            limited = "RateLimit" in type(e).__name__ or "429" in str(e) or "Too Many" in str(e)
+            limited = is_rate_limit(e)
             if i == attempts:
                 raise
             wait = (20 if limited else 3) * i + random.uniform(0, 3)
@@ -924,7 +928,9 @@ def value_cyclical(m, A, peers):
         out.append(("Mid-cycle EV/EBITDA", group_equity_per_share(m, m["mid_ebitda"] * mult), 0.45,
                     f"{mult:.1f}x EBITDA normalised over {span}"))
     if pos(m["mid_ni"]):
-        pe = target_multiple(m["hist_pe"], anchor(PE_ANCHORS, m["industry"], 8.0), peers.get("pe"))
+        # Palm oil producers are listed by Yahoo as food companies, but earn commodity multiples.
+        crop = any(w in (m["industry"] or "").lower() for w in ("farm", "packaged", "agricultur"))
+        pe = target_multiple(m["hist_pe"], 9.0 if crop else anchor(PE_ANCHORS, m["industry"], 8.0), peers.get("pe"))
         out.append(("Mid-cycle P/E", m["mid_ni"] / m["shares"] * pe, 0.30,
                     f"{pe:.1f}x earnings normalised over {span}"))
     if pos(m["mid_fcf"]):
@@ -1420,6 +1426,7 @@ def main():
     ap = argparse.ArgumentParser(description="Update Indonesian stock data and valuations")
     ap.add_argument("--mode", choices=["full", "prices", "auto"], default="full")
     ap.add_argument("--pause", type=float, default=1.5, help="seconds between tickers")
+    ap.add_argument("--max-minutes", type=float, default=30, help="stop downloading after this long")
     args = ap.parse_args()
 
     stocks, A = load_config()
@@ -1448,18 +1455,33 @@ def main():
 
     if todo:
         import yfinance as yf
+        # New stocks first, then the ones that have waited longest, so that no stock is always last.
+        todo.sort(key=lambda t: (t in cache, cache.get(t, {}).get("fetched_at", "")))
         log(f"Downloading {len(todo)} tickers")
+        started, blocked = time.time(), 0
         index_weekly, fx = fetch_market(yf)
         usd_idr = fx or usd_idr
         for n, t in enumerate(todo, 1):
+            # Stop early when Yahoo blocks us or time runs out. What was downloaded is still saved,
+            # and the next run starts with the stocks that were skipped.
+            if blocked >= 3 or time.time() - started > args.max_minutes * 60:
+                reason = "Yahoo is limiting requests" if blocked >= 3 else "time limit reached"
+                log(f"Stopping early ({reason}); {len(todo) - n + 1} tickers left for the next run")
+                for rest in todo[n - 1:]:
+                    download_errors[rest] = f"not downloaded yet: {reason}"
+                    if rest in cache and args.mode == "full":
+                        cache[rest]["stale"] = True
+                break
             try:
                 raw = merge_with_cache(fetch_ticker(yf, t, index_weekly), cache.get(t))
                 raw["stale"] = raw["price_stale"] = False
                 cache[t] = raw
                 fetched_ok += 1
+                blocked = 0
                 log(f"[{n}/{len(todo)}] {t} ok")
             except Exception as e:
                 download_errors[t] = f"{type(e).__name__}: {e}"
+                blocked = blocked + 1 if is_rate_limit(e) else 0
                 if t in cache:
                     cache[t]["stale"] = True
                 log(f"[{n}/{len(todo)}] {t} FAILED ({e})" + ("; keeping last good data" if t in cache else ""))

@@ -114,12 +114,13 @@ function renderNotices() {
   const parts = [];
   const days = (Date.now() - new Date(meta.last_updated)) / 864e5;
   if (days > 4) parts.push(`This data is ${Math.floor(days)} days old. Check the Actions tab in your repository.`);
-  if (meta.stale.length) parts.push(`Last update failed for ${meta.stale.join(", ")}; older figures are shown.`);
+  const some = (a) => (a.length > 8 ? `${a.length} stocks` : a.join(", "));
+  if (meta.stale.length) parts.push(`Last update failed for ${some(meta.stale)}; older figures are shown.`);
   if (meta.withheld.length) parts.push(`Ratings and key figures are hidden for ${meta.withheld.join(", ")} because the source data failed a check.`);
   if (meta.manual.rejected.length) parts.push(`${meta.manual.rejected.length} manual ${meta.manual.rejected.length === 1 ? "figure was" : "figures were"} rejected; reasons are at the bottom of this page.`);
   if (meta.manual.due.length) parts.push(`Manual figures are due for an update: ${meta.manual.due.join(", ")}.`);
   const failed = Object.keys(meta.failed || {}).map((t) => t.replace(".JK", ""));
-  if (failed.length) parts.push(`No data for ${failed.join(", ")}.`);
+  if (failed.length) parts.push(`No data yet for ${some(failed)}.`);
   note(parts.join(" "), true);
 }
 

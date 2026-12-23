@@ -58,6 +58,9 @@ GitHub sometimes starts scheduled runs late. To update by hand:
 
 ## Change the stock list
 
+The list has 126 stocks: the Kompas100 index for August 2026 to January 2027, plus 26 other well-known companies.
+The index changes every February and August.
+
 Edit `tickers.json` on GitHub and commit. The site rebuilds itself and only downloads the new stocks.
 
 ```json
