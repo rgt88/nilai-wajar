@@ -24,7 +24,7 @@
     {"ticker": "ISAT.JK", "name": "Indosat Ooredoo Hutchison"},
     {"ticker": "EMTK.JK", "name": "Elang Mahkota Teknologi", "model": "tech"},
     {"ticker": "GOTO.JK", "name": "GoTo Gojek Tokopedia"},
-    {"ticker": "DCII.JK", "name": "DCI Indonesia"},
+    {"ticker": "DCII.JK", "name": "DCI Indonesia", "model": "tech"},
     {"ticker": "MTDL.JK", "name": "Metrodata Electronics"},
     {"ticker": "ICBP.JK", "name": "Indofood CBP Sukses Makmur"},
     {"ticker": "INDF.JK", "name": "Indofood Sukses Makmur"},

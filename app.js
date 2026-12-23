@@ -77,8 +77,8 @@ async function load() {
   btn.classList.add("busy");
   try {
     const meta = await getJSON("data/meta.json", { cache: "no-store" });
-    if (state.meta?.last_updated !== meta.last_updated) {
-      const data = await getJSON(`data/stocks.json?v=${encodeURIComponent(meta.last_updated)}`);
+    if (!state.meta || state.meta.built !== meta.built) {
+      const data = await getJSON(`data/stocks.json?v=${encodeURIComponent(meta.built || meta.last_updated)}`);
       // Defaults keep the app working if saved data comes from an older version of the script.
       state.meta = { withheld: [], manual: { shown: 0, rejected: [], due: [] }, ...meta };
       state.stocks = data.stocks.map((s) => ({ manual: [], corrections: [], checks: [], fair_history: [], ...s }));

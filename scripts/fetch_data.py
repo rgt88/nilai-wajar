@@ -86,6 +86,7 @@ EV_EBITDA_ANCHORS = [
     ("telecom", 5.5), ("broadcast", 7.0), ("entertainment", 7.0),
     ("electronics & computer distribution", 6.0), ("information technology services", 8.0),
     ("software", 12.0), ("internet", 12.0),
+    ("real estate services", 18.0),   # Yahoo's industry for the data centre operator DCII
 ]
 PE_ANCHORS = [
     ("coal", 6.5), ("oil", 7.0), ("gold", 13.0), ("metal", 11.0), ("nickel", 11.0),
@@ -93,7 +94,7 @@ PE_ANCHORS = [
     ("tobacco", 10.0), ("household", 18.0), ("packaged", 15.0), ("beverage", 16.0),
     ("farm", 10.0), ("drug", 18.0), ("pharma", 18.0), ("medical", 20.0),
     ("auto", 8.0), ("conglomerate", 8.0), ("retail", 14.0), ("department", 12.0),
-    ("building", 12.0), ("telecom", 13.0),
+    ("building", 12.0), ("telecom", 13.0), ("computer distribution", 9.0),
 ]
 MODEL_DEFAULT_EV_EBITDA = {"cyclical": 5.5, "tech": 8.0, "consumer": 8.0, "property": 8.0}
 MODEL_DEFAULT_PE = {"cyclical": 8.0, "tech": 14.0, "consumer": 13.0, "property": 8.0, "bank": 10.0}
@@ -583,9 +584,15 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
 
     # ---- Price and share count ----
     price = raw["price"]
-    shares = pos(raw.get("shares")) or pos(div(raw.get("market_cap_yahoo"), price)) or pos(bal.get("shares"))
-    if not shares:
+    # Yahoo sometimes counts only one share class (BBNI: 1% of the total), so three sources are
+    # compared and the middle one is used.
+    counts = clean([pos(raw.get("shares")), pos(bal.get("shares")),
+                    pos(div(raw.get("market_cap_yahoo"), raw.get("price_at_fetch") or price))])
+    if not counts:
         raise RuntimeError("share count unavailable")
+    shares = counts[0] if len(counts) < 3 else sorted(counts)[1]
+    if len(counts) == 3 and max(counts) / min(counts) < 1.1:
+        shares = counts[0]
     m.update(price=price, prev_close=raw.get("prev_close"), price_date=raw.get("price_date"),
              volume=raw.get("volume"), shares=shares, market_cap=price * shares)
     m["change"] = div(price, raw.get("prev_close"))
@@ -708,8 +715,13 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
             v *= fx
         pays.append((d, v))
     today = datetime.strptime(raw["price_date"], "%Y-%m-%d")
-    year_ago = (today - timedelta(days=370)).strftime("%Y-%m-%d")
-    dps = sum(v for d, v in pays if d > year_ago)
+    recent = [(datetime.strptime(d, "%Y-%m-%d"), v) for d, v in pays]
+    recent = [(d, v) for d, v in recent if (today - d).days <= 365]
+    # When this year's interim dividend is paid a little earlier than last year's, both fall inside
+    # 12 months. The older one is dropped so that a yearly dividend is not counted twice.
+    while len(recent) > 1 and any(320 <= (d - recent[0][0]).days <= 365 for d, _ in recent[1:]):
+        recent.pop(0)
+    dps = sum(v for _, v in recent)
     by_year = {y: sum(v for d, v in pays if d[:4] == str(y)) for y in range(today.year - 4, today.year + 1)}
     m["dps"], m["dividend_yield"] = dps, dps / price
     m["payout"] = div(dps, eps) if eps and eps > 0 else None
@@ -867,8 +879,11 @@ def value_bank(m, A, peers):
                 f"Book value Rp {bvps:,.0f} plus excess returns, ROE fading from {roe:.1%} to {end_roe:.1%}"))
 
     if m["hist_pb"]:
-        out.append(("Own P/B band", m["hist_pb"] * bvps, 0.20,
-                    f"Median year-end P/B of {m['hist_pb']:.2f}x"))
+        # A bank that earns less than its cost of equity is not worth more than book value,
+        # whatever investors once paid for it.
+        pb = min(m["hist_pb"], 1.0) if roe < coe else m["hist_pb"]
+        out.append(("Own P/B band", pb * bvps, 0.20, f"Median year-end P/B of {m['hist_pb']:.2f}x"
+                    + (", limited to 1.0x because ROE is below the cost of equity" if pb < m["hist_pb"] else "")))
     return out
 
 
@@ -923,12 +938,17 @@ def value_cyclical(m, A, peers):
 
 
 def value_tech(m, A, peers):
-    """Mature names: DCF + EV/EBITDA (or SOTP). Growth names: EV/Sales + EV/EBITDA."""
+    """
+    Mature names: DCF + EV/EBITDA (or SOTP). Profitable names without steady free cash flow:
+    P/E + EV/EBITDA. Early-profitability names: EV/Sales + EV/EBITDA.
+    """
     out = []
     profits = [y["ni"] for y in m["years"][-3:]]
     fcf_avg = mean([y.get("fcf") for y in m["years"][-3:]])
     mature = all(n > 0 for n in profits) and (fcf_avg or 0) > 0
-    m["stage"] = "Mature, cash-generative" if mature else "Growth or early profitability"
+    profitable = all(n > 0 for n in profits) and (m["net_income"] or 0) > 0
+    m["stage"] = ("Mature, cash-generative" if mature else "Profitable, uneven free cash flow" if profitable
+                  else "Growth or early profitability")
     mult = target_multiple(m["hist_ev_ebitda"] if mature else None,
                            anchor(EV_EBITDA_ANCHORS, m["industry"], 8.0), peers.get("ev_ebitda"))
     big_associates = m["assets"] and m["associates"] > 0.12 * m["assets"]
@@ -944,10 +964,14 @@ def value_tech(m, A, peers):
     if mature:
         value, why = dcf_per_share(m, A)
         out.append(("2-stage DCF", value, 0.50, why))
-    if not mature or not any(v for _, v, _, _ in out):
+    if profitable and not mature:
+        # Sales multiples would badly overvalue thin-margin distributors, so earnings are used.
+        pe = target_multiple(m["hist_pe"], anchor(PE_ANCHORS, m["industry"], 14.0), peers.get("pe"))
+        out.append(("P/E", m["eps"] * pe, 0.60, f"{pe:.1f}x trailing EPS of Rp {m['eps']:,.1f}"))
+    elif not mature or not any(v for _, v, _, _ in out):
         growth = clamp(first(m["revenue_cagr"], m["q_revenue_growth"], 0.05), 0, 0.40)
         gross = clamp(m["years"][-1].get("gross_margin") or 0.2, 0, 0.8)
-        sales_mult = clamp(0.4 + 5 * growth + 2.5 * gross, 0.3, 5.0)
+        sales_mult = clamp(0.3 + 3 * growth + 1.5 * gross, 0.3, 4.0)
         if m["revenue"]:
             value = group_equity_per_share(m, m["revenue"] * sales_mult)
             if big_associates:
@@ -1445,7 +1469,7 @@ def main():
     # Recomputing from cache is not a data update, so "auto" without downloads keeps the old time.
     updated = now.isoformat(timespec="seconds") if fetched_ok or not previous else previous["last_updated"]
     write_json(DATA / "meta.json", {
-        "last_updated": updated,
+        "last_updated": updated, "built": now.isoformat(timespec="seconds"),
         "last_updated_wib": datetime.fromisoformat(updated).strftime("%d %b %Y, %H:%M WIB"),
         "market_date": max(s["price_date"] for s in out),
         "mode": args.mode, "count": len(out), "usd_idr": usd_idr,

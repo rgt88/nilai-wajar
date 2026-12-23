@@ -146,7 +146,8 @@ meaning are at the top of `scripts/fetch_data.py`; add any of them to the `assum
 | Property | Own P/B history 45%, RNAV proxy 35%, P/E 20% |
 | Mining & energy | Mid-cycle EV/EBITDA 45%, mid-cycle P/E 30%, mid-cycle free cash flow 25% |
 | Tech & telco, mature | EV/EBITDA (or sum of the parts) 50%, two-stage DCF 50% |
-| Tech & telco, growth | EV/Sales 60%, EV/EBITDA (or sum of the parts) 40% |
+| Tech & telco, profitable but uneven cash flow | P/E 60%, EV/EBITDA (or sum of the parts) 40% |
+| Tech & telco, early profitability | EV/Sales 60%, EV/EBITDA (or sum of the parts) 40% |
 | Consumer & industrial | Two-stage DCF 45%, trailing and forward P/E 55% |
 
 A method that cannot be calculated drops out and the others share its weight. Each stock page shows
