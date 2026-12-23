@@ -1,0 +1,108 @@
+# Updates the data, commits it, and publishes the site. Runs on free GitHub-hosted runners.
+name: Update data and deploy
+
+on:
+  schedule:                    # Times are UTC. WIB = UTC + 7. GitHub can start a few minutes late.
+    - cron: "17 3 * * 1-5"     # 10:17 WIB, prices only
+    - cron: "47 7 * * 1-5"     # 14:47 WIB, prices only
+    - cron: "37 9 * * 1-5"     # 16:37 WIB, full update after the IDX close
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to update"
+        type: choice
+        options: [full, prices, auto]
+        default: full
+  push:                        # Republish when you edit the app, the tickers or the assumptions
+    branches: [main]
+    paths-ignore: ["data/**", "**.md"]
+
+permissions:
+  contents: read
+
+concurrency:                   # Never let two runs overwrite each other
+  group: update-and-deploy
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write          # Lets the workflow commit data/stocks.json
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main            # Latest commit, even if this run waited in the queue
+
+      # Lets you install or update the app from a phone: upload nilai-wajar.zip to the repository
+      # and the next run unpacks it, then removes the zip. Your own files are never overwritten.
+      - name: Unpack an uploaded zip
+        run: |
+          shopt -s nullglob
+          keep=(".github/*" "data/*")
+          for f in tickers.json manual_data.json; do [ -f "$f" ] && keep+=("$f"); done
+          for z in nilai-wajar*.zip; do
+            unzip -o -q "$z" -x "${keep[@]}"
+            rm -f "$z"
+          done
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Update data
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          CHOSEN: ${{ inputs.mode }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch) MODE="${CHOSEN:-full}" ;;
+            schedule) if [ "$SCHEDULE" = "37 9 * * 1-5" ]; then MODE=full; else MODE=prices; fi ;;
+            *) MODE=auto ;;
+          esac
+          python scripts/fetch_data.py --mode "$MODE"
+
+      - name: Commit the data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && { echo "Nothing changed"; exit 0; }
+          git commit -m "Update data $(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M WIB')"
+          for attempt in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
+
+      - name: Collect the site files
+        run: |
+          mkdir -p _site/data
+          cp -r index.html style.css app.js sw.js manifest.webmanifest icons vendor _site/
+          cp data/stocks.json data/meta.json _site/data/
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  # Commits made by a workflow do not trigger a normal "deploy from branch" build,
+  # so the site is published here instead.
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

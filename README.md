@@ -1,0 +1,195 @@
+# Nilai Wajar
+
+A personal research app for Indonesian stocks: fair value, snowflake scores and quality ratings.
+It runs free on GitHub Pages and updates itself with GitHub Actions.
+
+## Set it up (works from a phone browser)
+
+Use github.com in your browser, not the GitHub app, because the app cannot do every step.
+You need a free GitHub account and two files: `nilai-wajar.zip` and `update_data.yml`.
+
+### 1. Create the repository
+1. Open <https://github.com/new>.
+2. Repository name: `nilai-wajar`.
+3. Choose **Public**. Free accounts can only use GitHub Pages with public repositories.
+4. Turn on **Add README**, then press **Create repository**.
+
+### 2. Upload the zip
+1. In the repository, choose **Add file** (or **+**), then **Upload files**.
+2. Pick `nilai-wajar.zip`. Do not unzip it. The first run unpacks it for you.
+3. Press **Commit changes**.
+
+### 3. Allow Actions to save data
+1. Go to **Settings → Actions → General**.
+2. Under **Workflow permissions**, choose **Read and write permissions**, then **Save**.
+
+### 4. Turn on GitHub Pages
+1. Go to **Settings → Pages**.
+2. Under **Build and deployment → Source**, choose **GitHub Actions**.
+
+Do not choose "Deploy from a branch". Data saved by a workflow does not trigger that kind of
+publishing, so the site would stay on old numbers.
+
+### 5. Add the workflow (this starts the first run)
+1. Go back to the **Code** tab and choose **Add file → Create new file**.
+2. Type this exact name, including the first dot: `.github/workflows/update_data.yml`
+3. Paste the whole content of `update_data.yml`.
+4. Press **Commit changes**.
+
+Open the **Actions** tab. The first run takes a few minutes, longer if Yahoo slows it down. When both jobs are green, your app is at:
+
+    https://YOUR-USERNAME.github.io/nilai-wajar/
+
+### 6. Put it on your home screen
+- **iPhone (Safari):** Share button → **Add to Home Screen** → **Add**.
+- **Android (Chrome):** ⋮ menu → **Add to Home screen** → **Install**.
+
+It opens full screen like an app, and shows the last saved data when you are offline.
+
+## When it updates
+
+| Time (WIB, Monday to Friday) | What |
+|---|---|
+| 10:17 and 14:47 | Prices only |
+| 16:37 | Prices, financial statements, all valuations |
+
+GitHub sometimes starts scheduled runs late. To update by hand:
+**Actions → Update data and deploy → Run workflow**.
+
+## Change the stock list
+
+Edit `tickers.json` on GitHub and commit. The site rebuilds itself and only downloads the new stocks.
+
+```json
+{ "ticker": "UNVR.JK", "name": "Unilever Indonesia" }
+```
+
+Optional settings for one stock:
+
+- `"model"`: force a valuation model when Yahoo's sector is wrong.
+  Use `bank`, `property`, `cyclical`, `tech` or `consumer`.
+- `"normalise_from_year"`: ignore older years when working out mid-cycle earnings. ADRO uses 2025
+  because it separated its thermal coal business (AADI) at the end of 2024.
+
+Peer comparisons use the other stocks in your list, so keep at least three per sector.
+
+## Manual figures and history
+
+Yahoo has no bad-loan or CASA ratios and no published RNAV. You enter those in `manual_data.json`.
+It starts with 55 figures for the six banks, from 2022 to September 2026, each with its source.
+
+**Add a figure every quarter.** Open `manual_data.json` on GitHub, press the pencil, and add a line.
+Put a comma after the line above it. Leave old lines in place, because they are the history.
+
+```json
+{"ticker": "BBCA", "metric": "npl_pct", "period": "2026-12-31", "value": 1.8, "basis": "bank", "source": "BCA FY2026 presentation", "url": "https://...", "checked": "2027-02-01"}
+```
+
+| Metric | For | Write it as |
+|---|---|---|
+| `npl_pct`, `casa_pct`, `nim_pct` | Banks | Percent: `1.8` means 1.8%. Add `basis`: `bank` or `consolidated` |
+| `rnav_per_share` | Property | Rupiah a share. Replaces the RNAV estimate in the fair value |
+| `reserve_life_years` | Mining | Years |
+| `revenue`, `net_income`, `equity`, `debt`, `cash` | Any stock | Full-year correction to Yahoo, in **billions** of the reporting currency |
+
+Use a dot for decimals here, not a comma. `period` is the last day of the quarter and `checked` is the day
+you looked it up.
+
+**A figure is rejected, and not shown, when it:**
+
+- has no source link, or a date that is wrong or in the future
+- is outside the possible range, or is not a number
+- mixes bank-only and consolidated figures in one history
+- conflicts with another entry for the same period and `checked` date
+- jumps suspiciously from the period before, or differs more than 5% from Yahoo. If it is right, add `"confirmed": true`
+
+Rejected entries and their reasons are at the bottom of the app and in the Actions log.
+To correct a mistake, fix the line, or add a new one with a later `checked` date. GitHub keeps every earlier version.
+
+Quarterly figures expire 200 days after the period ends. The app then says an update is due and stops using
+them in scores. If the file has a typing error, the app keeps the last working copy.
+
+**Yahoo's data is checked too.** Each stock page has a "Data checks" panel: price age, share count, balance
+sheet total, sudden changes of scale, and past years that Yahoo has altered. When a serious check fails, the
+fair value and stars are withheld.
+
+**Fair value history.** `data/history.json` gets one row per stock per trading day: price, fair value, stars
+and score. Past days are never rewritten. It starts on your first run, because earlier values cannot be
+recreated honestly.
+
+## Update the app to a newer zip
+
+1. Open `.github/workflows/update_data.yml` on GitHub, press the pencil, and paste the new version. Commit.
+2. Upload the new `nilai-wajar.zip` as before.
+
+Do them in this order. Your `tickers.json`, `manual_data.json` and saved history are kept.
+
+## Change the assumptions
+
+Also in `tickers.json`. These move every fair value, so review them about once a quarter.
+
+| Setting | Now | Where to check it |
+|---|---|---|
+| `risk_free_rate` | 0.081 | Indonesia 10-year government bond yield |
+| `sovereign_default_spread` | 0.016 | Damodaran country risk table |
+| `equity_risk_premium` | 0.067 | Damodaran country risk table |
+
+The spread and premium come from the Baa2 rating row of Damodaran's January 2026 table. Check them against
+Indonesia's own row and current rating. The other settings and their
+meaning are at the top of `scripts/fetch_data.py`; add any of them to the `assumptions` block to override it.
+
+## How the numbers are made
+
+| Group | Fair value method |
+|---|---|
+| Banks & financials | Justified P/B 40%, residual income 40%, own P/B history 20% |
+| Property | Own P/B history 45%, RNAV proxy 35%, P/E 20% |
+| Mining & energy | Mid-cycle EV/EBITDA 45%, mid-cycle P/E 30%, mid-cycle free cash flow 25% |
+| Tech & telco, mature | EV/EBITDA (or sum of the parts) 50%, two-stage DCF 50% |
+| Tech & telco, growth | EV/Sales 60%, EV/EBITDA (or sum of the parts) 40% |
+| Consumer & industrial | Two-stage DCF 45%, trailing and forward P/E 55% |
+
+A method that cannot be calculated drops out and the others share its weight. Each stock page shows
+every method, its value and its weight.
+
+**Stars.** The bands are 0.75 / 0.90 / 1.10 / 1.25 at medium uncertainty. They are narrower at low
+uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every
+stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
+
+## Limits worth knowing
+
+- Yahoo Finance is free but unofficial. It can be late, wrong or blocked for a while. A stock that fails
+  keeps its last good numbers and is marked.
+- Yahoo has no land bank values, reserve lives, CASA or NPL ratios. RNAV is an estimate until you enter a
+  published one, and SOTP is a proxy.
+- Yahoo gives about four years of statements, so "mid-cycle" covers a short cycle.
+- Results are a starting point for your own reading, not investment advice.
+- The repository is public, so anyone can see your stock list and manual figures. Your watchlist stays on your device.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `deploy` job is red, "Not Found" or "Pages" in the error | Do step 4, then **Re-run all jobs** |
+| `update` job is red at "Commit the data" | Do step 3, then **Re-run all jobs** |
+| "Too Many Requests" in the log | Yahoo is limiting GitHub. Run it again after an hour |
+| 404 on your site address | Wait a few minutes after the first green run and check the spelling |
+| Many Yahoo errors for several days | Run the workflow again. It installs the newest compatible `yfinance` by itself |
+
+## Files
+
+    tickers.json                        stock list and assumptions (edit this)
+    manual_data.json                    figures you enter by hand (edit this)
+    scripts/fetch_data.py               download, valuation, scores
+    scripts/manual_data.py              checks on the manual figures
+    .github/workflows/update_data.yml   schedule and publishing
+    index.html  style.css  app.js       the app
+    manifest.webmanifest  sw.js  icons/ home screen icon and offline mode
+    vendor/                             Chart.js and the Archivo font, stored locally
+    data/                               created by the workflow
+
+To run it on a computer:
+
+    pip install -r requirements.txt
+    python scripts/fetch_data.py --mode full
+    python -m http.server 8000

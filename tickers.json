@@ -1,0 +1,35 @@
+{
+  "assumptions": {
+    "risk_free_rate": 0.081,
+    "sovereign_default_spread": 0.016,
+    "equity_risk_premium": 0.067
+  },
+  "stocks": [
+    {"ticker": "BBCA.JK", "name": "Bank Central Asia"},
+    {"ticker": "BBRI.JK", "name": "Bank Rakyat Indonesia"},
+    {"ticker": "BMRI.JK", "name": "Bank Mandiri"},
+    {"ticker": "BBNI.JK", "name": "Bank Negara Indonesia"},
+    {"ticker": "BRIS.JK", "name": "Bank Syariah Indonesia"},
+    {"ticker": "ARTO.JK", "name": "Bank Jago"},
+    {"ticker": "BSDE.JK", "name": "Bumi Serpong Damai"},
+    {"ticker": "CTRA.JK", "name": "Ciputra Development"},
+    {"ticker": "PWON.JK", "name": "Pakuwon Jati"},
+    {"ticker": "SMRA.JK", "name": "Summarecon Agung"},
+    {"ticker": "ADRO.JK", "name": "Alamtri Resources Indonesia", "normalise_from_year": 2025},
+    {"ticker": "PTBA.JK", "name": "Bukit Asam"},
+    {"ticker": "ITMG.JK", "name": "Indo Tambangraya Megah"},
+    {"ticker": "BUMI.JK", "name": "Bumi Resources"},
+    {"ticker": "INCO.JK", "name": "Vale Indonesia"},
+    {"ticker": "TLKM.JK", "name": "Telkom Indonesia"},
+    {"ticker": "ISAT.JK", "name": "Indosat Ooredoo Hutchison"},
+    {"ticker": "EMTK.JK", "name": "Elang Mahkota Teknologi", "model": "tech"},
+    {"ticker": "GOTO.JK", "name": "GoTo Gojek Tokopedia"},
+    {"ticker": "DCII.JK", "name": "DCI Indonesia"},
+    {"ticker": "MTDL.JK", "name": "Metrodata Electronics"},
+    {"ticker": "ICBP.JK", "name": "Indofood CBP Sukses Makmur"},
+    {"ticker": "INDF.JK", "name": "Indofood Sukses Makmur"},
+    {"ticker": "KLBF.JK", "name": "Kalbe Farma"},
+    {"ticker": "MIKA.JK", "name": "Mitra Keluarga Karyasehat"},
+    {"ticker": "ASII.JK", "name": "Astra International"}
+  ]
+}

@@ -1,0 +1,649 @@
+/* Nilai Wajar: front end.
+   Reads data/meta.json and data/stocks.json (built by scripts/fetch_data.py) and renders
+   the screener and the stock page. No framework and no build step.
+
+   Sections: 1 formatting, 2 state and loading, 3 screener, 4 snowflake and gauge,
+             5 stock page, 6 charts, 7 start-up */
+"use strict";
+
+/* ================= 1. Formatting (Indonesian: 9.500 and 12,5) ================= */
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const has = (v) => v !== null && v !== undefined && Number.isFinite(v);
+const nf = (v, min = 0, max = min) =>
+  new Intl.NumberFormat("id-ID", { minimumFractionDigits: min, maximumFractionDigits: max }).format(v);
+
+const DASH = "–";
+const NB = "\u00a0"; // keeps "Rp" and its number on one line
+const rp = (v) => (has(v) ? `Rp${NB}${nf(v, 0, Math.abs(v) < 100 && v % 1 ? 1 : 0)}` : DASH);
+const pct = (v, d = 1) => (has(v) ? `${nf(v * 100, d)}%` : DASH);
+const signed = (v, d = 1) => {
+  if (!has(v)) return DASH;
+  const x = +(v * 100).toFixed(d) || 0; // also turns -0 into 0
+  return `${x > 0 ? "+" : ""}${nf(x, d)}%`;
+};
+const times = (v, d = 1) => (has(v) ? `${nf(v, d)}x` : DASH);
+
+/** Large rupiah amounts: Rp 737,1 T (triliun), Rp 850 M (miliar), Rp 12 Jt (juta). */
+function big(v, prefix = `Rp${NB}`) {
+  if (!has(v)) return DASH;
+  const a = Math.abs(v);
+  const [div, unit] = a >= 1e12 ? [1e12, `${NB}T`] : a >= 1e9 ? [1e9, `${NB}M`] : a >= 1e6 ? [1e6, `${NB}Jt`] : [1, ""];
+  const x = v / div;
+  return `${prefix}${nf(x, 0, Math.abs(x) >= 100 ? 0 : 1)}${unit}`;
+}
+const date = (iso) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+function stars(n) {
+  if (!n) return `<span class="stars none">Not rated</span>`;
+  return `<span class="stars" role="img" aria-label="${n} of 5 stars">${"★".repeat(n)}<i>${"★".repeat(5 - n)}</i></span>`;
+}
+const STATUS = {
+  "Undervalued": { cls: "good", icon: "▼" },
+  "Fairly Valued": { cls: "fair", icon: "◆" },
+  "Overvalued": { cls: "bad", icon: "▲" },
+  "Not rated": { cls: "none", icon: "?" },
+};
+const badge = (s) => `<span class="badge ${STATUS[s].cls}"><i aria-hidden="true">${STATUS[s].icon}</i>${s}</span>`;
+const moveClass = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+
+/* ================= 2. State and loading ================= */
+const RISK = ["Low", "Medium", "High", "Very High"];
+const state = {
+  meta: null, stocks: [], tab: "all", query: "", sort: { key: "upside", dir: -1 },
+  watch: new Set(), charts: [], listScroll: 0,
+};
+
+// Storage can be blocked (private mode), so every access is guarded.
+function loadPrefs() {
+  try {
+    state.watch = new Set(JSON.parse(localStorage.getItem("watch") || "[]"));
+  } catch { /* start with an empty watchlist */ }
+}
+function saveWatch() {
+  try { localStorage.setItem("watch", JSON.stringify([...state.watch])); } catch { /* not saved */ }
+}
+
+async function getJSON(url, options) {
+  const r = await fetch(url, options);
+  if (!r.ok) throw Object.assign(new Error(`${url}: ${r.status}`), { status: r.status });
+  return r.json();
+}
+
+/** Load data; does nothing when the published data has not changed. */
+async function load() {
+  const btn = $("#updated");
+  btn.classList.add("busy");
+  try {
+    const meta = await getJSON("data/meta.json", { cache: "no-store" });
+    if (state.meta?.last_updated !== meta.last_updated) {
+      const data = await getJSON(`data/stocks.json?v=${encodeURIComponent(meta.last_updated)}`);
+      // Defaults keep the app working if saved data comes from an older version of the script.
+      state.meta = { withheld: [], manual: { shown: 0, rejected: [], due: [] }, ...meta };
+      state.stocks = data.stocks.map((s) => ({ manual: [], corrections: [], checks: [], fair_history: [], ...s }));
+      renderMeta();
+      route();
+    }
+    if (!navigator.onLine) note("You are offline. Showing the last data saved on this device.");
+    else renderNotices();
+  } catch (e) {
+    if (state.stocks.length) note("Could not check for new data. Showing what was loaded earlier.");
+    else if (e.status === 404) note("No data yet. In your GitHub repository, open Actions, choose “Update data and deploy” and press Run workflow. The first run takes a few minutes.");
+    else note("Could not load the data. Check your connection, then tap Last updated to try again.");
+    if (!state.meta) $("#updated-time").textContent = "No data";
+  } finally {
+    btn.classList.remove("busy");
+  }
+}
+
+function note(text, listOnly = false) {
+  const el = $("#notice");
+  el.textContent = text;
+  el.dataset.listOnly = listOnly;
+  placeNotice();
+}
+/** Update problems are shown on the list only; a stock page has its own notice. */
+function placeNotice() {
+  const el = $("#notice");
+  el.hidden = !el.textContent || (el.dataset.listOnly === "true" && !$("#detail").hidden);
+}
+
+function renderNotices() {
+  const { meta } = state;
+  const parts = [];
+  const days = (Date.now() - new Date(meta.last_updated)) / 864e5;
+  if (days > 4) parts.push(`This data is ${Math.floor(days)} days old. Check the Actions tab in your repository.`);
+  if (meta.stale.length) parts.push(`Last update failed for ${meta.stale.join(", ")}; older figures are shown.`);
+  if (meta.withheld.length) parts.push(`Fair value withheld for ${meta.withheld.join(", ")} because the source data failed a check.`);
+  if (meta.manual.rejected.length) parts.push(`${meta.manual.rejected.length} manual ${meta.manual.rejected.length === 1 ? "figure was" : "figures were"} rejected; reasons are at the bottom of this page.`);
+  if (meta.manual.due.length) parts.push(`Manual figures are due for an update: ${meta.manual.due.join(", ")}.`);
+  const failed = Object.keys(meta.failed || {}).map((t) => t.replace(".JK", ""));
+  if (failed.length) parts.push(`No data for ${failed.join(", ")}.`);
+  note(parts.join(" "), true);
+}
+
+const ASSUMPTION_LABELS = {
+  risk_free_rate: "10-year government bond yield", sovereign_default_spread: "Sovereign default spread (deducted)",
+  equity_risk_premium: "Equity risk premium", beta_floor: "Lowest beta used", beta_cap: "Highest beta used",
+  corporate_tax_rate: "Corporate tax rate", debt_spread: "Borrowing cost above the bond yield",
+  terminal_growth: "Long-run growth", bank_terminal_growth: "Long-run growth, banks",
+  cyclical_growth: "Long-run growth, commodities", max_stage1_growth: "Highest DCF growth, years 1–5",
+  property_nav_discount: "Property discount to RNAV", property_revaluation: "Property uplift over book cost",
+  holding_discount: "Holding company discount", star_uncertainty_adjustment: "Star bands widen with uncertainty",
+};
+function renderMeta() {
+  const { manual } = state.meta;
+  $("#manual-log summary").textContent = `Manual figures: ${manual.shown} in use, ${manual.rejected.length} rejected`;
+  $("#manual-log div").innerHTML = `<p>Entered in manual_data.json. Each one needs a source and must pass every check before it is shown.</p>
+    ${manual.rejected.length ? `<ul>${manual.rejected.map((r) => `<li><b>${esc(r.entry)}</b> ${esc(r.reason)}.</li>`).join("")}</ul>` : ""}`;
+  $("#updated-time").textContent = state.meta.last_updated_wib;
+  $("#assumptions dl").innerHTML = Object.entries(state.meta.assumptions).map(([k, v]) =>
+    `<div><dt>${esc(ASSUMPTION_LABELS[k] || k)}</dt><dd>${typeof v === "boolean" ? (v ? "Yes" : "No")
+      : k.startsWith("beta") ? nf(v, 2) : pct(v)}</dd></div>`).join("");
+}
+
+/* ================= 3. Screener ================= */
+const COLUMNS = [
+  { key: "code", label: "Stock", get: (s) => s.code, text: true, cell: (s) => `
+      <a href="#/${s.code}" class="stock-link">${snowflake(s.snowflake.scores, s.snowflake.total)}
+        <span><b>${s.code}</b><small>${esc(s.name)}</small></span></a>` },
+  { key: "price", label: "Price", get: (s) => s.price, cell: (s) => `
+      ${rp(s.price)}<small class="${moveClass(s.change)}">${signed(s.change)}</small>` },
+  { key: "upside", label: "Upside", get: (s) => s.valuation.upside, cell: (s) => `
+      <span class="${moveClass(s.valuation.upside)}">${signed(s.valuation.upside, 0)}</span>${stars(s.valuation.stars)}` },
+  { key: "fair", label: "Fair value", get: (s) => s.valuation.fair_value, cell: (s) => rp(s.valuation.fair_value) },
+  { key: "score", label: "Snowflake", get: (s) => s.snowflake.total, cell: (s) => `${s.snowflake.total}/30` },
+  { key: "moat", label: "Moat", get: (s) => s.moat.score, cell: (s) => s.moat.rating.replace(" Moat", "") },
+  { key: "risk", label: "Uncertainty", get: (s) => -RISK.indexOf(s.uncertainty.rating), cell: (s) => s.uncertainty.rating },
+  { key: "yield", label: "Yield", get: (s) => s.stats.dividend_yield, cell: (s) => pct(s.stats.dividend_yield) },
+  { key: "pe", label: "P/E", get: (s) => s.stats.pe, low: true, cell: (s) => times(s.stats.pe) },
+  { key: "pb", label: "P/B", get: (s) => s.stats.pb, low: true, cell: (s) => times(s.stats.pb) },
+  { key: "roe", label: "ROE", get: (s) => s.stats.roe, cell: (s) => pct(s.stats.roe) },
+  { key: "cap", label: "Market cap", get: (s) => s.market_cap, cell: (s) => big(s.market_cap) },
+];
+
+function renderTabs() {
+  const tabs = [["all", "All"], ["watch", "Watchlist"],
+    ...Object.entries(state.meta.models).filter(([k]) => state.stocks.some((s) => s.model === k))];
+  $("#tabs").innerHTML = tabs.map(([k, label]) =>
+    `<button type="button" data-tab="${k}" aria-pressed="${state.tab === k}">${esc(label)}</button>`).join("");
+}
+
+function visibleStocks() {
+  const f = (id) => $(`#f-${id}`).value;
+  const q = state.query.trim().toLowerCase();
+  const rows = state.stocks.filter((s) =>
+    (state.tab === "all" || (state.tab === "watch" ? state.watch.has(s.code) : s.model === state.tab)) &&
+    (!q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) &&
+    (!f("status") || s.valuation.status === f("status")) &&
+    (!f("moat") || s.moat.rating === "Wide Moat" || s.moat.rating === f("moat")) &&
+    (!f("risk") || RISK.indexOf(s.uncertainty.rating) <= +f("risk")) &&
+    (!f("yield") || (s.stats.dividend_yield || 0) >= +f("yield")) &&
+    (!f("score") || s.snowflake.total >= +f("score")));
+  const col = COLUMNS.find((c) => c.key === state.sort.key);
+  return rows.sort((a, b) => {
+    const [x, y] = [col.get(a), col.get(b)];
+    if (col.text) return state.sort.dir * x.localeCompare(y);
+    if (!has(x) || !has(y)) return has(x) ? -1 : has(y) ? 1 : 0; // missing values always last
+    return state.sort.dir * (x - y);
+  });
+}
+
+function renderScreener() {
+  renderTabs();
+  $("#thead").innerHTML = COLUMNS.map((c) => {
+    const on = state.sort.key === c.key;
+    return `<th scope="col" aria-sort="${on ? (state.sort.dir > 0 ? "ascending" : "descending") : "none"}">
+      <button type="button" data-sort="${c.key}">${c.label}<i aria-hidden="true">${on ? (state.sort.dir > 0 ? "↑" : "↓") : ""}</i></button></th>`;
+  }).join("");
+
+  const rows = visibleStocks();
+  $("#tbody").innerHTML = rows.map((s) =>
+    `<tr data-code="${s.code}">${COLUMNS.map((c, i) => (i ? `<td>${c.cell(s)}</td>` : `<th scope="row">${c.cell(s)}</th>`)).join("")}</tr>`).join("");
+  const cheap = rows.filter((s) => s.valuation.status === "Undervalued").length;
+  $("#count").textContent = rows.length
+    ? `${rows.length} ${rows.length === 1 ? "stock" : "stocks"}, ${cheap} undervalued`
+    : state.tab === "watch" && !state.watch.size
+      ? "Your watchlist is empty. Open a stock and tap Watch to add it."
+      : "No stocks match. Clear a filter or change the search.";
+  $(".table-wrap").hidden = !rows.length;
+
+  const active = document.querySelectorAll("#filters select");
+  const n = [...active].filter((s) => s.value).length;
+  $("#filter-toggle").textContent = n ? `Filters (${n})` : "Filters";
+}
+
+/* ================= 4. Snowflake and fair value gauge ================= */
+const AXES = ["Value", "Future", "Past", "Health", "Dividend"];
+const scoreColor = (total) => (total >= 18 ? "#57c084" : total >= 11 ? "#e2b857" : "#e67a67");
+
+/** Smooth closed curve through the five axis points (Catmull-Rom to Bezier). */
+function flakePath(scores, r, c) {
+  const pts = AXES.map((a, i) => {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+    const d = r * (0.1 + 0.9 * (scores[a] / 6));
+    return [c + d * Math.cos(angle), c + d * Math.sin(angle)];
+  });
+  const at = (i) => pts[(i + 5) % 5];
+  const n = (v) => v.toFixed(1);
+  let path = `M${pts[0].map(n)}`;
+  for (let i = 0; i < 5; i++) {
+    const [p0, p1, p2, p3] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
+    const k = 0.14;
+    path += `C${n(p1[0] + (p2[0] - p0[0]) * k)},${n(p1[1] + (p2[1] - p0[1]) * k)} ${n(p2[0] - (p3[0] - p1[0]) * k)},${n(p2[1] - (p3[1] - p1[1]) * k)} ${p2.map(n)}`;
+  }
+  return `${path}Z`;
+}
+
+function snowflake(scores, total) {
+  return `<svg class="flake" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true">
+    <circle cx="20" cy="20" r="19"/><path d="${flakePath(scores, 18, 20)}" fill="${scoreColor(total)}"/></svg>`;
+}
+
+function snowflakeLarge(sf) {
+  const c = 170, r = 112;
+  const rings = [1, 2, 3, 4, 5, 6].map((i) => `<circle cx="${c}" cy="${c}" r="${(r * (0.1 + 0.15 * i)).toFixed(1)}"/>`).join("");
+  const labels = AXES.map((a, i) => {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+    const [x, y] = [c + (r + 26) * Math.cos(angle), c + (r + 22) * Math.sin(angle)];
+    return `<line x1="${c}" y1="${c}" x2="${c + r * Math.cos(angle)}" y2="${c + r * Math.sin(angle)}"/>
+      <text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle"><tspan>${a}</tspan>
+      <tspan class="v" x="${x.toFixed(1)}" dy="17">${sf.scores[a]}/6</tspan></text>`;
+  }).join("");
+  const desc = AXES.map((a) => `${a} ${sf.scores[a]} of 6`).join(", ");
+  return `<svg class="flake-large" viewBox="0 0 340 330" role="img" aria-label="Snowflake score ${sf.total} of 30. ${desc}">
+    <g class="grid">${rings}</g><path d="${flakePath(sf.scores, r, c)}" fill="${scoreColor(sf.total)}" fill-opacity=".82"/>
+    <g class="grid axes">${labels}</g></svg>`;
+}
+
+/** Two bars, last price and fair value, over the undervalued / fair / overvalued zones. */
+function gauge(s) {
+  const v = s.valuation;
+  if (s.withheld) return `<p class="warn">Fair value is withheld because the source data looks wrong. ${esc(s.withheld)}. See Data checks for details.</p>`;
+  if (!has(v.fair_value)) return `<p>No fair value: the company has no positive earnings, cash flow or book value to work with.</p>`;
+  const max = Math.max(1.6, Math.min(v.p_fv * 1.12, 2.4)); // the scale stops at 2,4 times fair value
+  const at = (x) => `${(Math.min(x / max, 1) * 100).toFixed(2)}%`;
+  const [lo, hi] = [v.bands[1], v.bands[2]];
+  const over = v.p_fv > max;
+  const bar = (label, amount, ratio, cls) => `
+    <div class="g-row"><div class="g-label"><span>${label}</span><b>${amount}</b></div>
+      <div class="g-bar ${cls}${over && cls === "price" ? " cut" : ""}" style="width:${at(ratio)}"></div></div>`;
+  return `
+    <div class="gauge" role="img" aria-label="Last price ${rp(s.price)}, estimated fair value ${rp(v.fair_value)}, ${v.status}">
+      <div class="zones" aria-hidden="true">
+        <i class="z-good" style="width:${at(lo)}"></i><i class="z-fair" style="width:calc(${at(hi)} - ${at(lo)})"></i><i class="z-bad"></i>
+      </div>
+      ${bar("Current last price", rp(s.price), v.p_fv, "price")}
+      ${bar("Estimated fair value", rp(v.fair_value), 1, "fairv")}
+    </div>
+    <div class="zone-key"><span class="good">Undervalued below ${rp(v.fair_value * lo)}</span>
+      <span class="bad">Overvalued above ${rp(v.fair_value * hi)}</span></div>
+    ${over ? `<p class="hint">The price bar is cut off: the price is ${times(v.p_fv)} the fair value.</p>` : ""}`;
+}
+
+/* ================= 5. Stock page ================= */
+const stat = (label, value, sub = "") =>
+  `<div><dt>${label}</dt><dd>${value}${sub ? `<small>${sub}</small>` : ""}</dd></div>`;
+const reasons = (list) => `<ul>${list.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`;
+
+function verdict(s) {
+  const v = s.valuation;
+  if (!has(v.fair_value)) return "";
+  return `<dl class="verdict">
+    ${stat(v.upside >= 0 ? "Upside" : "Downside", `<span class="${moveClass(v.upside)}">${signed(v.upside)}</span>`)}
+    ${stat("Margin of safety", v.margin_of_safety > 0 ? pct(v.margin_of_safety) : "None")}
+    ${stat("Price / fair value", nf(v.p_fv, 2))}</dl>`;
+}
+
+function checksBlock(sf) {
+  return AXES.map((a) => `
+    <details><summary><span>${a}</span>
+        <span class="pips" aria-hidden="true">${[0, 1, 2, 3, 4, 5].map((i) => `<i class="${i < sf.scores[a] ? "on" : ""}"></i>`).join("")}</span>
+        <b>${sf.scores[a]}/6</b></summary>
+      <ul class="checks">${sf.checks[a].map((c) => `
+        <li class="${c.ok === null ? "na" : c.ok ? "yes" : "no"}"><i aria-hidden="true">${c.ok === null ? "?" : c.ok ? "✓" : "✕"}</i>
+          <span>${esc(c.label)}<small>${esc(c.detail || (c.ok === null ? "no data" : c.ok ? "Yes" : "No"))}</small></span></li>`).join("")}</ul>
+    </details>`).join("");
+}
+
+function ratingsBlock(s) {
+  const v = s.valuation, fv = v.fair_value, b = v.bands;
+  const row = (name, rating, body) =>
+    `<details><summary><span>${name}</span><b>${rating}</b></summary>${body}</details>`;
+  const ladder = has(fv) ? `<ul class="ladder">
+      <li>${stars(5)}<span>below ${rp(fv * b[0])}</span></li>
+      <li>${stars(4)}<span>${rp(fv * b[0])} to ${rp(fv * b[1])}</span></li>
+      <li>${stars(3)}<span>${rp(fv * b[1])} to ${rp(fv * b[2])}</span></li>
+      <li>${stars(2)}<span>${rp(fv * b[2])} to ${rp(fv * b[3])}</span></li>
+      <li>${stars(1)}<span>above ${rp(fv * b[3])}</span></li></ul>
+      <p>Bands are ${b[1] > 0.9 ? "narrower" : b[1] < 0.9 ? "wider" : "standard"} because uncertainty is ${s.uncertainty.rating.toLowerCase()}.</p>` : "";
+  return row("Star rating", stars(v.stars), ladder)
+    + row("Economic moat", s.moat.rating, `${reasons(s.moat.reasons)}<p>${s.moat.score} of 100 points. Wide needs 72, narrow needs 45.</p>`)
+    + row("Uncertainty", s.uncertainty.rating, reasons(s.uncertainty.reasons))
+    + row("Capital allocation", s.capital_allocation.rating, `${reasons(s.capital_allocation.reasons)}<p>${s.capital_allocation.score} of 100 points.</p>`);
+}
+
+function methodsBlock(s) {
+  const v = s.valuation;
+  return `<ul class="methods">${v.methods.map((m) => `
+      <li class="${has(m.value) ? "" : "off"}"><div><b>${esc(m.name)}</b><span>${has(m.value) ? rp(m.value) : "Not used"}</span></div>
+        <p>${has(m.value) ? `${pct(m.weight, 0)} of the total. ` : ""}${esc(m.note)}.</p></li>`).join("")}</ul>
+    <p class="hint">Cost of equity ${pct(v.coe)}${has(v.wacc) ? `, WACC ${pct(v.wacc)}` : ""}, beta ${nf(v.beta, 2)}${v.stage ? `. Treated as: ${esc(v.stage.toLowerCase())}` : ""}.</p>`;
+}
+
+function statsBlock(s) {
+  const k = s.stats, bank = s.model === "bank";
+  const hist = (x) => (has(x) ? `own median ${times(x)}` : "");
+  return `<dl class="stats">
+    ${stat("P/E", times(k.pe), hist(k.hist_pe))}
+    ${stat("P/B", times(k.pb, 2), has(k.hist_pb) ? `own median ${times(k.hist_pb, 2)}` : "")}
+    ${bank ? stat("Net interest income / assets", pct(k.nim)) + stat("Costs + provisions / income", pct(k.cost_income, 0))
+      : stat("EV/EBITDA", times(k.ev_ebitda), hist(k.hist_ev_ebitda)) + stat("EV/Sales", times(k.ev_sales))}
+    ${stat("Dividend yield", pct(k.dividend_yield), k.dps ? `${rp(k.dps)} a share` : "")}
+    ${stat("Payout", pct(k.payout, 0))}
+    ${stat("ROE", pct(k.roe))}
+    ${bank ? stat("Equity / assets", pct(k.equity_assets)) : stat("ROIC, 4-year average", pct(k.roic_avg))}
+    ${stat("EPS", rp(k.eps), has(k.forward_eps) ? `forward ${rp(k.forward_eps)}` : "")}
+    ${stat("Book value a share", rp(k.bvps))}
+    ${stat("Revenue growth a year", signed(k.revenue_cagr))}
+    ${stat("Profit growth a year", signed(k.ni_cagr))}
+    ${bank ? "" : stat("Net debt", big(k.net_debt), has(k.net_debt_ebitda) && k.net_debt > 0 ? `${times(k.net_debt_ebitda)} EBITDA` : k.net_debt <= 0 ? "net cash" : "")
+      + stat("Current ratio", times(k.current_ratio, 2))}
+    ${stat("Market cap", big(s.market_cap))}
+    ${stat("Volume", big(s.volume, ""), "shares")}
+  </dl>`;
+}
+
+/** Chart section: canvas plus a table with the same numbers. */
+function chartSection(id, title, series, labels, format, extra = "") {
+  if (!series.some((x) => x.data.some(has))) {
+    return `<section class="panel"><h2>${title}</h2><p class="hint">Yahoo Finance has no ${title.toLowerCase()} figures for this company.</p></section>`;
+  }
+  const table = `<details class="as-table"><summary>Show as table</summary><div class="table-scroll"><table>
+    <thead><tr><th scope="col">Year</th>${series.map((x) => `<th scope="col">${x.label}</th>`).join("")}</tr></thead>
+    <tbody>${labels.map((y, i) => `<tr><th scope="row">${y}</th>${series.map((x) => `<td>${format(x.data[i])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
+  const legend = series.length > 1
+    ? `<div class="legend">${series.map((x) => `<span><i style="background:${x.color}"></i>${x.label}</span>`).join("")}</div>` : "";
+  return `<section class="panel chart"><h2>${title}</h2>${legend}
+    <div class="canvas"><canvas id="${id}" role="img" aria-label="${title}, ${labels[0]} to ${labels.at(-1)}. The table below has the same numbers."></canvas></div>${extra}${table}</section>`;
+}
+
+/** Hand-entered figures: chart, plus a table with the source of every number. */
+const monthYear = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
+const manualValue = (m, v) => (m.unit === "Rp" ? rp(v) : m.unit === "%" ? `${nf(v, 1, 2)}%` : `${nf(v, 0, 1)} ${m.unit}`);
+function manualSection(m) {
+  const last = m.entries.at(-1), basis = { bank: "Bank only", consolidated: "Consolidated" }[m.basis];
+  return `<section class="panel chart"><div class="h-row"><h2>${esc(m.label)}</h2><b class="total">${manualValue(m, last.value)}</b></div>
+    <p class="hint">${basis ? `${basis}. ` : ""}Entered by hand from published results. Newest figure: ${monthYear(last.period)}, checked ${date(last.checked)}.</p>
+    ${m.fresh ? "" : `<p class="warn">Due for an update. This figure is no longer used in scores or the fair value.</p>`}
+    ${m.entries.length > 1 ? `<div class="canvas short"><canvas id="m-${m.metric}" role="img" aria-label="${esc(m.label)} history. The table below has the same numbers."></canvas></div>` : ""}
+    <details class="as-table"><summary>Show as table with sources</summary><div class="table-scroll"><table class="sources">
+      <thead><tr><th scope="col">Period</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
+      <tbody>${[...m.entries].reverse().map((e) => `<tr><th scope="row">${monthYear(e.period)}</th><td>${manualValue(m, e.value)}</td>
+        <td><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.source)}</a>${e.note ? `<small>${esc(e.note)}.</small>` : ""}</td></tr>`).join("")}</tbody></table></div></details></section>`;
+}
+
+function checksPanel(s) {
+  const bad = s.checks.filter((c) => c.ok === false).length;
+  return `<section class="panel"><div class="h-row"><h2>Data checks</h2><span class="badge ${bad ? "fair" : "good"}">${bad ? `${bad} to review` : "All passed"}</span></div>
+    <ul class="checks">${s.checks.map((c) => `<li class="${c.ok === null ? "na" : c.ok ? "yes" : "no"}"><i aria-hidden="true">${c.ok === null ? "?" : c.ok ? "✓" : "✕"}</i>
+      <span>${esc(c.label)}<small>${esc(c.detail)}</small></span></li>`).join("")}
+      ${s.corrections.map((c) => `<li class="na"><i aria-hidden="true">✎</i><span>${esc(c)}</span></li>`).join("")}</ul></section>`;
+}
+
+const BLUE = "#338ced", ORANGE = "#e76624", AQUA = "#00a888";
+
+function renderDetail(s) {
+  const el = $("#detail"), f = s.financials, years = f.years.map(String);
+  const watching = state.watch.has(s.code);
+  const outlook = s.dividend_outlook;
+  const divLabels = s.dividends.map(([y], i, a) => (i === a.length - 1 ? `${y} so far` : String(y)));
+
+  const finance = [
+    ["c-income", "Revenue and net income", [
+      { label: "Revenue", data: f.revenue, color: BLUE }, { label: "Net income", data: f.ni, color: ORANGE }], ""],
+    ["c-debt", "Debt and equity", [
+      { label: "Debt", data: f.debt, color: ORANGE }, { label: "Equity", data: f.equity, color: BLUE }],
+      s.model === "bank" ? `<p class="hint">Customer deposits are not counted as debt.</p>` : ""],
+    ["c-cash", "Cash flow", [
+      { label: "Operating cash flow", data: f.ocf, color: AQUA }, { label: "Free cash flow", data: f.fcf, color: BLUE }],
+      s.model === "bank" ? `<p class="hint">Not used in the fair value: deposits and loans swing a bank's cash flow.</p>` : ""],
+  ];
+  const dividendSeries = [{ label: "Dividend a share", data: s.dividends.map(([, v]) => v), color: AQUA }];
+
+  el.innerHTML = `
+    <div class="d-nav"><a href="#/">← All stocks</a>
+      <button type="button" id="watch" aria-pressed="${watching}">${watching ? "Watching" : "Watch"}</button></div>
+    <header class="d-head">
+      <div><h1>${s.code}</h1><p>${esc(s.name)}<br><small>${esc(s.model_label)}${s.industry ? `, ${esc(s.industry)}` : ""}</small></p></div>
+      <div class="d-price"><b>${rp(s.price)}</b><span class="${moveClass(s.change)}">${signed(s.change, 2)}</span>
+        <small>Close on ${date(s.price_date)}</small></div>
+    </header>
+    ${s.stale ? `<p class="notice">The last update failed for this stock. Figures are from ${date(s.fetched_at.slice(0, 10))}.</p>` : ""}
+
+    <div class="grid-2">
+      <section class="panel fair">
+        <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
+        ${gauge(s)}${verdict(s)}
+        <details class="how"><summary>How this fair value is built</summary>${methodsBlock(s)}
+          ${s.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}</details>
+      </section>
+
+      <section class="panel flake-panel">
+        <div class="h-row"><h2>Snowflake</h2><b class="total">${s.snowflake.total}<small>/30</small></b></div>
+        ${snowflakeLarge(s.snowflake)}
+        <div class="rows">${checksBlock(s.snowflake)}</div>
+      </section>
+
+      <section class="panel ratings"><h2>Quality ratings</h2><div class="rows">${ratingsBlock(s)}</div></section>
+
+      <section class="panel wide"><h2>Key figures</h2>${statsBlock(s)}
+        ${s.currency_note ? `<p class="hint">${esc(s.currency_note)}.</p>` : ""}
+        <p class="hint">Balance sheet as of ${date(s.balance_date)}.</p></section>
+
+      <section class="panel chart wide">
+        <div class="h-row"><h2>Price and fair value</h2><div class="seg" role="group" aria-label="Period">
+          <button type="button" data-range="52" aria-pressed="false">1Y</button>
+          <button type="button" data-range="156" aria-pressed="true">3Y</button>
+          <button type="button" data-range="260" aria-pressed="false">5Y</button></div></div>
+        <div class="canvas"><canvas id="c-price" role="img" aria-label="Weekly closing price with today's fair value as a reference line"></canvas></div>
+        <p class="hint">${s.fair_history.length > 1 ? `The orange line is the fair value this app gave at the time, recorded since ${date(s.fair_since)}. ` : ""}The dashed line is today's fair value.${s.fair_history.length > 1 ? "" : " Its own history builds up from now on, one record per trading day."}</p>
+      </section>
+
+      ${s.manual.map(manualSection).join("")}
+      ${finance.map(([id, title, series, extra]) => chartSection(id, title, series, years, big, extra)).join("")}
+      ${s.dividends.some(([, v]) => v > 0)
+        ? chartSection("c-div", "Dividend a share", dividendSeries, divLabels, rp, outlook ? `
+          <p class="outlook ${outlook.verdict === "Sustainable" ? "good" : "bad"}"><b>${outlook.verdict} at mid-cycle prices.</b>
+          Average commodity earnings support a yield of about ${pct(outlook.mid_cycle_yield)}; the current yield is ${pct(outlook.current_yield)}.</p>` : "")
+        : `<section class="panel"><h2>Dividend a share</h2><p class="hint">No dividends paid since ${s.dividends[0][0]}.</p></section>`}
+      ${checksPanel(s)}
+    </div>`;
+
+  drawCharts(s, finance, dividendSeries, years, divLabels);
+  $("#watch").onclick = (e) => {
+    state.watch.has(s.code) ? state.watch.delete(s.code) : state.watch.add(s.code);
+    saveWatch();
+    const on = state.watch.has(s.code);
+    e.target.setAttribute("aria-pressed", on);
+    e.target.textContent = on ? "Watching" : "Watch";
+  };
+}
+
+/* ================= 6. Charts (Chart.js) ================= */
+const INK = "#ecf2ee", MUTED = "#9db3b0", GRID = "#2b4548", SURFACE = "#16282b";
+
+function baseOptions(format, tick) {
+  return {
+    responsive: true, maintainAspectRatio: false,
+    animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 350 },
+    interaction: { mode: "index", intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: "#0b1719", titleColor: MUTED, bodyColor: INK, borderColor: GRID, borderWidth: 1,
+        padding: 10, boxWidth: 12, boxHeight: 2, bodyFont: { weight: 600 },
+        callbacks: { label: (c) => ` ${format(c.raw)}  ${c.dataset.label}` },
+      },
+    },
+    scales: {
+      x: { grid: { display: false }, border: { color: GRID }, ticks: { color: MUTED, maxRotation: 0, autoSkipPadding: 24 } },
+      y: { grid: { color: GRID }, border: { display: false }, ticks: { color: MUTED, maxTicksLimit: 5, callback: tick } },
+    },
+  };
+}
+
+function barChart(id, series, labels, format, tick) {
+  return new Chart(document.getElementById(id), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: series.map((x) => ({
+        label: x.label, data: x.data, backgroundColor: x.color, hoverBackgroundColor: x.color,
+        maxBarThickness: 24, categoryPercentage: 0.7, barPercentage: 0.92,
+        borderRadius: 4, borderSkipped: "start",
+      })),
+    },
+    options: baseOptions(format, tick),
+  });
+}
+
+/** Draws the dashed fair value line and its label over the price chart. */
+const fairLine = {
+  id: "fairLine",
+  afterDatasetsDraw(chart, _args, opts) {
+    if (!has(opts.value)) return;
+    const { ctx, chartArea: a, scales: { y } } = chart;
+    const py = y.getPixelForValue(opts.value);
+    if (py < a.top - 1 || py > a.bottom + 1) return;
+    ctx.save();
+    ctx.strokeStyle = MUTED; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke();
+    const text = `Fair value ${rp(opts.value)}`;
+    ctx.font = `600 12px ${getComputedStyle(document.body).fontFamily}`;
+    const w = ctx.measureText(text).width, ty = py - 8 < a.top + 12 ? py + 18 : py - 8;
+    ctx.fillStyle = SURFACE; ctx.fillRect(a.left + 4, ty - 12, w + 8, 16);
+    ctx.fillStyle = INK; ctx.fillText(text, a.left + 8, ty);
+    ctx.restore();
+  },
+};
+
+function priceChart(s, weeks) {
+  const labels = s.history.dates.slice(-weeks), data = s.history.closes.slice(-weeks);
+  const options = baseOptions(rp, (v) => nf(v));
+  const fv = s.valuation.fair_value;
+  // Match recorded fair values to chart weeks (the current week is labelled with its last trading day).
+  const recorded = Object.fromEntries(s.fair_history), lastWeek = s.fair_history.at(-1);
+  const past = labels.map((d, i) => recorded[d] ?? (i === labels.length - 1 && lastWeek?.[0] >= d ? lastWeek[1] : null));
+  if (s.fair_history.length < 2) past.fill(null);
+  options.plugins.fairLine = { value: fv };
+  options.plugins.tooltip.callbacks.title = (items) => `Week to ${date(items[0].label)}`;
+  options.scales.x.ticks.callback = function (i) { return labels[i].slice(2, 7).split("-").reverse().join("/"); };
+  // Include the fair value in the scale unless it is so far away that it would flatten the price.
+  const [min, max] = [Math.min(...data), Math.max(...data)];
+  if (has(fv) && fv < max * 2.5 && fv > min / 4) { options.scales.y.suggestedMin = Math.min(min, fv) * 0.95; options.scales.y.suggestedMax = Math.max(max, fv) * 1.05; }
+  return new Chart($("#c-price"), {
+    type: "line",
+    data: { labels, datasets: [...(past.some(has) ? [{ label: "Fair value then", data: past, borderColor: ORANGE, borderWidth: 2,
+      stepped: true, spanGaps: true, pointRadius: past.filter(has).length < 3 ? 4 : 0, pointHoverRadius: 4, backgroundColor: ORANGE }] : []), { label: "Close", data, borderColor: BLUE, borderWidth: 2, backgroundColor: "rgba(51,140,237,.10)",
+      fill: "start", pointRadius: 0, pointHitRadius: 14, pointHoverRadius: 4, pointHoverBorderColor: SURFACE, pointHoverBorderWidth: 2, pointHoverBackgroundColor: BLUE, tension: 0.15 }] },
+    options, plugins: [fairLine],
+  });
+}
+
+function drawCharts(s, finance, dividendSeries, years, divLabels) {
+  state.charts.forEach((c) => c.destroy());
+  state.charts = [];
+  if (!window.Chart) { // library failed to load: the tables still carry every number
+    document.querySelectorAll("#detail .canvas").forEach((c) => { c.hidden = true; });
+    document.querySelectorAll("#detail .as-table").forEach((d) => { d.open = true; });
+    return;
+  }
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.font.size = 12;
+  let price = priceChart(s, 156);
+  finance.filter(([id]) => $(`#${id}`)).forEach(([id, , series]) => state.charts.push(barChart(id, series, years, big, (v) => big(v, ""))));
+  if ($("#c-div")) state.charts.push(barChart("c-div", dividendSeries, divLabels, rp, (v) => nf(v, 0, 1)));
+  s.manual.filter((m) => m.entries.length > 1).forEach((m) => state.charts.push(barChart(`m-${m.metric}`,
+    [{ label: m.label, data: m.entries.map((e) => e.value), color: BLUE }], m.entries.map((e) => monthYear(e.period)),
+    (v) => manualValue(m, v), (v) => nf(v, 0, 1) + (m.unit === "%" ? "%" : ""))));
+  state.charts.push(price);
+  document.querySelectorAll("[data-range]").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll("[data-range]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+      state.charts = state.charts.filter((c) => c !== price);
+      price.destroy();
+      price = priceChart(s, +b.dataset.range);
+      state.charts.push(price);
+    };
+  });
+}
+
+/* ================= 7. Start-up and navigation ================= */
+function route() {
+  if (!state.meta) return;
+  const code = decodeURIComponent(location.hash.replace(/^#\/?/, "")).toUpperCase();
+  const stock = state.stocks.find((s) => s.code === code);
+  const wasList = !$("#screener").hidden;
+  if (stock) {
+    if (wasList) state.listScroll = scrollY;
+    $("#screener").hidden = true;
+    $("#detail").hidden = false; // visible before drawing, so the charts can measure themselves
+    renderDetail(stock);
+    document.title = `${stock.code}: ${rp(stock.price)}, fair value ${rp(stock.valuation.fair_value)}`;
+    scrollTo(0, 0);
+  } else {
+    $("#detail").hidden = true;
+    $("#screener").hidden = false;
+    renderScreener();
+    document.title = "Nilai Wajar: Indonesian stock research";
+    if (!wasList) scrollTo(0, state.listScroll);
+  }
+  placeNotice();
+}
+
+function start() {
+  loadPrefs();
+  addEventListener("hashchange", route);
+  $("#updated").onclick = load;
+  $("#search").oninput = (e) => { state.query = e.target.value; renderScreener(); };
+  $("#search").onkeydown = (e) => {
+    const rows = visibleStocks();
+    if (e.key === "Enter" && rows.length === 1) location.hash = `#/${rows[0].code}`;
+  };
+  $("#tabs").onclick = (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (b) { state.tab = b.dataset.tab; const x = $("#tabs").scrollLeft; renderScreener(); $("#tabs").scrollLeft = x; }
+  };
+  $("#thead").onclick = (e) => {
+    const b = e.target.closest("[data-sort]");
+    if (!b) return;
+    const col = COLUMNS.find((c) => c.key === b.dataset.sort);
+    state.sort = state.sort.key === col.key ? { key: col.key, dir: -state.sort.dir } : { key: col.key, dir: col.text || col.low ? 1 : -1 };
+    renderScreener();
+    $(`[data-sort="${col.key}"]`).focus();
+  };
+  $("#tbody").onclick = (e) => {
+    const row = e.target.closest("tr");
+    if (row && !e.target.closest("a")) location.hash = `#/${row.dataset.code}`;
+  };
+  $("#filter-toggle").onclick = (e) => {
+    const open = $("#filters").hidden;
+    $("#filters").hidden = !open;
+    e.currentTarget.setAttribute("aria-expanded", open);
+  };
+  $("#filters").onchange = renderScreener;
+  $("#f-clear").onclick = () => {
+    document.querySelectorAll("#filters select").forEach((s) => { s.value = ""; });
+    renderScreener();
+  };
+  // Returning to the app after a while picks up new data without a manual refresh.
+  let last = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && Date.now() - last > 6e5) { last = Date.now(); load(); }
+  });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* offline mode is optional */ });
+  load();
+}
+document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", start) : start();
