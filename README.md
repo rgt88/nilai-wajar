@@ -157,6 +157,25 @@ meaning are at the top of `scripts/fetch_data.py`; add any of them to the `assum
 A method that cannot be calculated drops out and the others share its weight. Each stock page shows
 every method, its value and its weight.
 
+**Anomalies (the first page).** Each stock's P/E, P/B and EV/EBITDA is compared with its own average since 2023, in
+standard deviations (SD), and combined with weights that suit the sector: P/B counts most for banks, property and
+commodities, P/E for consumer companies and EV/EBITDA for tech and telco. The typical stock's score is shown too, so a
+fall in the whole market does not turn every stock into an anomaly.
+
+| Group | Rule |
+|---|---|
+| Far below usual | 1.5 SD or more under its own average, and 0.6 SD further down than the typical stock |
+| Far above usual | 1.5 SD or more over its own average |
+| Not cheap while the market is | At least 1 SD higher than the typical stock |
+| Multiples disagree | One multiple is 1 SD or more above usual while another is below usual |
+
+The app lists reasons it can find in the accounts, such as falling profit, lower ROE, new shares or weak interest cover.
+It cannot follow the news by itself. Two things in `tickers.json` fill that gap, and both go out of date:
+
+- `"hsc"`: IDX's list of stocks with high shareholding concentration. IDX reviews it often, so update it monthly.
+- `"news"` on a stock: `"kind"` is `"reason"` when you found a cause and `"checked"` when you looked and found none,
+  plus `"text"`, `"date"` and `"urls"`. Without it the app says "news not checked" and claims nothing more.
+
 **Price against its own history.** Separate from the fair value, each stock page shows the price implied by its own
 median P/E, P/B and EV/EBITDA, and by the mean plus or minus 1 and 2 standard deviations (SD). They use weekly prices
 and the accounts that were public at the time, going back to 2023. The screener has a column for each.

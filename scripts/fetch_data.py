@@ -176,7 +176,7 @@ def localise(x):
     if isinstance(x, list):
         return [localise(v) for v in x]
     if isinstance(x, dict):
-        text = ("note", "reasons", "label", "detail", "reason")  # free-text fields the app shows as they are
+        text = ("note", "reasons", "label", "detail", "reason", "worse", "better")  # free-text fields the app shows as they are
         return {k: localise(v) if k in text or isinstance(v, (dict, list)) else v for k, v in x.items()}
     return x
 
@@ -241,6 +241,11 @@ def load_config():
             stocks.append(item)
     if not stocks:
         sys.exit("tickers.json contains no valid tickers")
+    hsc = cfg.get("hsc") or {}
+    for item in stocks:
+        share = (hsc.get("holders_pct") or {}).get(item["ticker"].removesuffix(".JK"))
+        if share:
+            item["hsc"] = {"share": share, **{k: hsc.get(k) for k in ("as_of", "source", "url")}}
     return stocks, {**DEFAULT_ASSUMPTIONS, **cfg.get("assumptions", {})}
 
 
@@ -1365,6 +1370,105 @@ def snowflake(m, A, peers, market_pe):
     return {"scores": scores, "total": sum(scores.values()), "checks": axes}
 
 
+# How much each multiple counts when judging whether a stock is priced unlike usual.
+ANOMALY_WEIGHTS = {
+    "bank": {"pb": 0.6, "pe": 0.4},
+    "property": {"pb": 0.6, "pe": 0.2, "ev_ebitda": 0.2},
+    "cyclical": {"pb": 0.5, "ev_ebitda": 0.3, "pe": 0.2},   # P/E misleads at profit peaks
+    "tech": {"ev_ebitda": 0.4, "pb": 0.3, "pe": 0.3},
+    "consumer": {"pe": 0.4, "pb": 0.3, "ev_ebitda": 0.3},
+}
+
+
+def anomaly_score(m):
+    """Weighted distance from the stock's own average multiples, in standard deviations."""
+    if is_blocked(m):
+        return None
+    z = {k: clamp(y["z"], -4, 4) for k, y in m["yardsticks"].items() if y["z"] is not None}
+    w = {k: ANOMALY_WEIGHTS[m["model"]].get(k, 0) for k in z}
+    return sum(z[k] * w[k] for k in z) / sum(w.values()) if z and sum(w.values()) else None
+
+
+def find_anomaly(m, raw, score, market, cfg):
+    """
+    Is this stock priced far from its own habit? The whole market moves too, so a stock only counts
+    as "far below" when it is also clearly further down than the typical stock.
+        below  = 1.5 SD or more under its own average, and 0.6 SD further down than the market
+        above  = 1.5 SD or more over its own average
+        firm   = not above by itself, but at least 1 SD higher than the market
+        mixed  = its multiples point in opposite directions
+    """
+    if score is None or market is None:
+        return None
+    z = {k: y["z"] for k, y in m["yardsticks"].items() if y["z"] is not None}
+    gap = score - market
+    if max(z.values()) >= 1 and min(z.values()) <= -0.3:
+        kind = "mixed"
+    elif score <= -1.5 and gap <= -0.6:
+        kind = "below"
+    elif score >= 1.5:
+        kind = "above"
+    elif gap >= 1:
+        kind = "firm"
+    else:
+        kind = "usual"
+
+    closes = [c for _, c in sorted(raw["weekly"].items())]
+    price_1y = closes[-1] / closes[-53] - 1 if len(closes) > 53 else None
+    last, years = m["years"][-1], m["years"]
+    profit = m["net_income"] / last["ni"] - 1 if m["net_income"] is not None and last["ni"] > 0 else None
+    past_roe = mean([y["roe"] for y in years[-3:]])
+    roe_shift = m["roe"] / past_roe - 1 if m["roe"] is not None and past_roe and past_roe > 0 else None
+    quarter = m["q_earnings_growth"]
+
+    # What in the accounts could justify a lower, or a higher, price than usual?
+    worse, better = [], []
+    if (m["net_income"] or 0) <= 0:
+        worse.append("It made a loss over the last 12 months")
+    elif profit is not None and profit < -0.10:
+        worse.append(f"Profit over the last 12 months is {-profit:.0%} below {last['year']}")
+    elif profit is not None and profit > 0.10:
+        better.append(f"Profit over the last 12 months is {profit:.0%} above {last['year']}")
+    if quarter is not None and quarter < -0.10:
+        worse.append(f"Yahoo shows the latest quarter's profit {-quarter:.0%} below a year earlier")
+    elif quarter is not None and quarter > 0.10:
+        better.append(f"Yahoo shows the latest quarter's profit {quarter:.0%} above a year earlier")
+    if roe_shift is not None and roe_shift < -0.15:
+        worse.append(f"ROE is {m['roe']:.1%}, down from a 3-year average of {past_roe:.1%}")
+    elif roe_shift is not None and roe_shift > 0.15:
+        better.append(f"ROE is {m['roe']:.1%}, up from a 3-year average of {past_roe:.1%}")
+    dilution = m["shares"] / years[0]["adj_shares"] - 1
+    if dilution > 0.10:
+        worse.append(f"The number of shares has grown {dilution:.0%} since {years[0]['year']}")
+    if m["model"] != "bank":
+        if m["interest_cover"] is not None and m["interest_cover"] < 2 and m["net_debt"] > 0:
+            worse.append(f"Operating profit covers interest only {m['interest_cover']:.1f} times")
+    else:
+        npl = m["manual"].get("npl_pct") or []
+        if len(npl) > 1 and npl[-1]["value"] > npl[-2]["value"] + 0.25:
+            worse.append(f"Bad loans rose from {npl[-2]['value']}% to {npl[-1]['value']}%")
+    moves = [b / a - 1 for a, b in zip(closes[-53:], closes[-52:])]
+    if moves and min(moves) < -0.35:
+        worse.append(f"The price fell {-min(moves):.0%} in one week. Check for a split or rights issue")
+
+    causes = better if kind in ("above", "firm") else worse
+    # Reasons outside the accounts come from tickers.json: the IDX list of concentrated ownership (HSC)
+    # and news somebody has read. Without a news check the app must not claim that there is no reason.
+    news, hsc = cfg.get("news") or {}, cfg.get("hsc")
+    if kind == "mixed":
+        verdict = "Multiples disagree"
+    elif news.get("kind") == "reason" or hsc:
+        verdict = "Possible reason in the news" if news.get("kind") == "reason" else "Possible reason: few shares trade (HSC)"
+    elif causes:
+        verdict = "One reason in the accounts" if len(causes) == 1 else "Several reasons in the accounts"
+    else:
+        verdict = "No reason found, news checked" if news else "Accounts look fine, news not checked"
+    return {"score": score, "gap": gap, "kind": kind, "extreme": abs(score) >= 2, "z": z,
+            "price_1y": price_1y, "profit_change": profit, "profit_year": last["year"],
+            "worse": worse, "better": better, "verdict": verdict,
+            "open": not causes and not hsc and news.get("kind") != "reason" and kind != "mixed"}
+
+
 def dividend_outlook(m):
     """Would today's dividend survive average commodity prices? (cyclical model only)"""
     if m["model"] != "cyclical" or not m["dps"] or not pos(m["mid_ni"]):
@@ -1402,7 +1506,8 @@ def market_position(all_metrics, me):
 
 def update_history(out, today):
     """
-    Keep one row per stock per trading day: [date, price, fair value, stars, snowflake score].
+    Keep one row per stock per trading day: [date, price, fair value, stars, snowflake
+    score, anomaly score, anomaly group].
     Rows are only added or, for the same day, replaced. Past days are never rewritten, so the
     file records what the app really said at the time. Old prices and unverified days are skipped.
     """
@@ -1411,11 +1516,19 @@ def update_history(out, today):
         fair = s["valuation"]["fair_value"]
         if not s["stale"] and fair and s["price_date"] <= today:
             rows = history.setdefault(s["code"], [])
-            row = [s["price_date"], s["price"], fair, s["valuation"]["stars"], s["snowflake"]["total"]]
+            odd = s.get("anomaly") or {}
+            row = [s["price_date"], s["price"], fair, s["valuation"]["stars"], s["snowflake"]["total"],
+                   odd.get("score"), odd.get("kind")]
             if rows and rows[-1][0] == row[0]:
                 rows[-1] = row
             elif not rows or rows[-1][0] < row[0]:
                 rows.append(row)
+        # First day of the unbroken run in the current anomaly group.
+        if s.get("anomaly"):
+            for old in reversed(history.get(s["code"], [])):
+                if len(old) < 7 or old[6] != s["anomaly"]["kind"]:
+                    break
+                s["anomaly"]["since"] = old[0]
         weekly = {}
         for d, _, fv, *_ in history.get(s["code"], []):
             day = datetime.strptime(d, "%Y-%m-%d")
@@ -1487,11 +1600,17 @@ def build_outputs(stocks, cache, usd_idr, A, accepted):
     market_pe = median([m["pe"] for m in metrics if m["pe"] and not is_blocked(m)], 3)
     leaders = {m["ticker"]: market_position(metrics, m) for m in metrics}
     peers = {m["ticker"]: peer_stats(metrics, m) for m in metrics}
+    scores = {m["ticker"]: anomaly_score(m) for m in metrics}
+    market = median(scores.values(), 10)
     out = []
     for m in metrics:
         t = m["ticker"]
         try:
-            out.append(export_stock(m, cache[t], A, peers[t], leaders[t], market_pe))
+            stock = export_stock(m, cache[t], A, peers[t], leaders[t], market_pe)
+            cfg = next(c for c in stocks if c["ticker"] == t)
+            stock["news"], stock["hsc"] = cfg.get("news"), cfg.get("hsc")
+            stock["anomaly"] = localise(find_anomaly(m, cache[t], scores[t], market, cfg))
+            out.append(stock)
         except Exception as e:
             failed[t] = f"scoring failed: {e}"
             log(f"ERROR {t}: scoring failed: {e!r}")
@@ -1607,6 +1726,7 @@ def main():
                    + sum(len(s["corrections"]) for s in out), "rejected": localise(rejected),
                    "due": sorted({s["code"] for s in out for x in s["manual"] if not x["fresh"]})},
         "withheld": [s["code"] for s in out if s["withheld"]],
+        "market_score": median([s["anomaly"]["score"] for s in out if s["anomaly"]], 10),
     })
     log(f"Done: {len(out)} stocks written, {len(download_errors) + len(build_errors)} with errors")
 

@@ -3,7 +3,7 @@
    the screener and the stock page. No framework and no build step.
 
    Sections: 1 formatting, 2 state and loading, 3 screener, 4 snowflake and gauge,
-             5 stock page, 6 charts, 7 start-up */
+             5 anomalies, 6 stock page, 7 charts, 8 start-up */
 "use strict";
 
 /* ================= 1. Formatting (Indonesian: 9.500 and 12,5) ================= */
@@ -52,7 +52,7 @@ const moveClass = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const RISK = ["Low", "Medium", "High", "Very High"];
 const state = {
   meta: null, stocks: [], tab: "all", query: "", sort: { key: "upside", dir: -1 },
-  watch: new Set(), charts: [], listScroll: 0,
+  watch: new Set(), charts: [], listScroll: 0, list: "#/", oddModel: "", oddClean: false,
 };
 
 // Storage can be blocked (private mode), so every access is guarded.
@@ -81,7 +81,7 @@ async function load() {
       const data = await getJSON(`data/stocks.json?v=${encodeURIComponent(meta.built || meta.last_updated)}`);
       // Defaults keep the app working if saved data comes from an older version of the script.
       state.meta = { withheld: [], manual: { shown: 0, rejected: [], due: [] }, ...meta };
-      state.stocks = data.stocks.map((s) => ({ manual: [], corrections: [], checks: [], fair_history: [], yardsticks: {}, steps: [], ...s }));
+      state.stocks = data.stocks.map((s) => ({ manual: [], corrections: [], checks: [], fair_history: [], yardsticks: {}, steps: [], anomaly: null, ...s }));
       renderMeta();
       route();
     }
@@ -167,7 +167,7 @@ const COLUMNS = [
   ...[["pe", "P/E"], ["pb", "P/B"], ["ev_ebitda", "EV/EBITDA"]].map(([k, name]) => ({
     key: `to-${k}`, label: `% to median ${name}`, get: (s) => toPrice(s, k, "median"),
     cell: (s) => `<span class="${moveClass(toPrice(s, k, "median"))}">${signed(toPrice(s, k, "median"), 0)}</span>` })),
-  { key: "z", label: "P/B vs mean", get: (s) => s.yardsticks.pb?.z, low: true, cell: (s) => sdText(s.yardsticks.pb?.z) },
+  { key: "z", label: "Vs usual", get: (s) => s.anomaly?.score, low: true, cell: (s) => sdText(s.anomaly?.score) },
   { key: "score", label: "Snowflake", get: (s) => (s.withheld ? null : s.snowflake.total), cell: (s) => (s.withheld ? DASH : `${s.snowflake.total}/30`) },
   { key: "moat", label: "Moat", get: (s) => (s.withheld ? null : s.moat.score), cell: (s) => (s.withheld ? DASH : s.moat.rating.replace(" Moat", "")) },
   { key: "risk", label: "Uncertainty", get: (s) => (s.withheld ? null : -RISK.indexOf(s.uncertainty.rating)), cell: (s) => (s.withheld ? DASH : s.uncertainty.rating) },
@@ -341,7 +341,98 @@ function yardstickPanel(s) {
     <div class="canvas"><canvas id="c-band" role="img" aria-label="Weekly multiple with its mean and standard deviation lines. The table above has the levels."></canvas></div></section>`;
 }
 
-/* ================= 5. Stock page ================= */
+/* ================= 5. Anomalies ================= */
+const KINDS = {
+  below: { title: "Far below usual", short: "Far below its usual price", side: "low",
+    text: "Clearly cheaper than investors normally price them, even after allowing for the whole market's fall or rise." },
+  above: { title: "Far above usual", short: "Far above its usual price", side: "high",
+    text: "Clearly more expensive than investors normally price them." },
+  firm: { title: "Not cheap while the market is", short: "Priced as usual while most stocks are not", side: "high",
+    text: "Near their usual price while the typical stock is far below its own. Expensive compared with the rest." },
+  mixed: { title: "Multiples disagree", short: "Its multiples disagree", side: "mid",
+    text: "One multiple says expensive and another says cheap, often because profit jumped or collapsed. Check by hand." },
+  usual: { title: "Priced as usual", short: "Within its usual range", side: "mid", text: "" },
+};
+const kindText = (s) => (s.anomaly.extreme && ["below", "above"].includes(s.anomaly.kind) ? `Extreme: ${KINDS[s.anomaly.kind].short.toLowerCase()}` : KINDS[s.anomaly.kind].short);
+
+/** Position of a stock's multiples on a -4..+4 SD ruler. */
+function ruler(s) {
+  const at = (z) => (Math.min(Math.max(z, -4), 4) + 4) / 8 * 100, a = s.anomaly;
+  const label = Object.entries(a.z).map(([k, z]) => `${YARDS[k]} ${sdText(z)}`).join(", ");
+  return `<div class="ruler" role="img" aria-label="${label}"><i class="mid"></i><i class="market" style="left:${at(state.meta.market_score)}%"></i>
+    ${Object.values(a.z).map((z) => `<i class="tick" style="left:${at(z)}%"></i>`).join("")}<i class="score ${a.score < 0 ? "low" : "high"}" style="left:${at(a.score)}%"></i></div>`;
+}
+
+function oddRow(s) {
+  const a = s.anomaly;
+  const facts = [has(a.price_1y) ? `Price ${signed(a.price_1y, 0)} in a year` : "", has(a.profit_change) ? `profit ${signed(a.profit_change, 0)} vs ${a.profit_year}` : ""].filter(Boolean).join(", ");
+  return `<li><a href="#/${s.code}">
+    <div class="o-head"><span><b>${s.code}</b> <small>${esc(s.name)}</small></span><b class="${a.score < 0 ? "low" : "high"}">${sdText(a.score)}</b></div>
+    ${ruler(s)}
+    <div class="o-foot"><span>${facts}</span><span class="why${a.open ? " open" : ""}">${esc(a.verdict)}</span></div>
+    ${s.hsc || s.news ? `<p class="o-note">${s.hsc ? `<b>HSC</b> ` : ""}${esc(s.news?.text || "On IDX's high shareholding concentration list.")}</p>` : ""}</a></li>`;
+}
+
+/** Every stock as one dot, stacked by distance from its own average. */
+function dotPlot(stocks) {
+  const W = 360, step = 0.25, lo = -4, col = {}, x = (z) => 8 + ((z - lo) / 8) * (W - 16);
+  const dots = [...stocks].sort((a, b) => a.anomaly.score - b.anomaly.score).map((s) => {
+    const bin = Math.round(Math.min(Math.max(s.anomaly.score, lo), 4) / step) * step;
+    col[bin] = (col[bin] || 0) + 1;
+    return { s, x: x(bin), n: col[bin] };
+  });
+  const H = Math.max(...Object.values(col)) * 8 + 34, base = H - 20, m = x(state.meta.market_score);
+  return `<svg class="dots" viewBox="0 0 ${W} ${H}" role="img" aria-label="Distribution of ${stocks.length} stocks by distance from their own usual valuation. The typical stock is at ${sdText(state.meta.market_score)}.">
+    <line class="axis" x1="8" x2="${W - 8}" y1="${base}" y2="${base}"/><line class="zero" x1="${x(0)}" x2="${x(0)}" y1="14" y2="${base}"/><line class="median" x1="${m}" x2="${m}" y1="14" y2="${base}"/>
+    ${dots.map((d) => `<circle class="${KINDS[d.s.anomaly.kind].side}" cx="${d.x.toFixed(1)}" cy="${base - 5 - (d.n - 1) * 8}" r="3.2"><title>${d.s.code} ${sdText(d.s.anomaly.score)}</title></circle>`).join("")}
+    <text x="${m}" y="9" text-anchor="middle">Typical stock ${sdText(state.meta.market_score)}</text><text x="${x(0) + 5}" y="22">Usual</text>
+    ${[-4, -2, 0, 2, 4].map((v) => `<text x="${x(v)}" y="${H - 5}" text-anchor="${v === -4 ? "start" : v === 4 ? "end" : "middle"}">${v > 0 ? "+" : ""}${v} SD</text>`).join("")}</svg>`;
+}
+
+function renderOdd() {
+  const el = $("#odd"), all = state.stocks.filter((s) => s.anomaly);
+  if (!all.length || !has(state.meta.market_score)) {
+    el.innerHTML = `<h1 class="o-title">Anomalies</h1><p class="hint">There is not enough history yet to say what is usual. See All stocks.</p>`;
+    return;
+  }
+  const pick = all.filter((s) => (!state.oddModel || s.model === state.oddModel) && (!state.oddClean || s.anomaly.open));
+  const typical = state.meta.market_score;
+  const mood = typical <= -0.5 ? `The whole market is priced low: a typical stock sits ${nf(-typical, 1)} SD below its own average. Only stocks well below that are listed as far below usual.`
+    : typical >= 0.5 ? `The whole market is priced high: a typical stock sits ${nf(typical, 1)} SD above its own average.` : "The market as a whole is priced close to usual.";
+  const block = (kind) => {
+    const rows = pick.filter((s) => s.anomaly.kind === kind).sort((a, b) => (kind === "below" ? 1 : -1) * (a.anomaly.score - b.anomaly.score));
+    const body = rows.length ? `<ul class="odd-list">${rows.map(oddRow).join("")}</ul>` : `<p class="hint none">No stocks here right now.</p>`;
+    return kind === "mixed" ? `<details class="odd-block panel"><summary><h2>${KINDS[kind].title}</h2><b>${rows.length}</b></summary><p class="hint">${KINDS[kind].text}</p>${body}</details>`
+      : `<section class="odd-block panel"><div class="h-row"><h2>${KINDS[kind].title}</h2><b class="total">${rows.length}</b></div><p class="hint">${KINDS[kind].text}</p>${body}</section>`;
+  };
+  el.innerHTML = `<h1 class="o-title">Which stocks are priced unlike usual?</h1>
+    <p class="o-intro">${mood}</p>${dotPlot(all)}
+    <div class="o-filters"><label>Sector <select id="odd-model"><option value="">All</option>${Object.entries(state.meta.models).map(([k, v]) => `<option value="${k}"${state.oddModel === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+      <label class="tick-box"><input type="checkbox" id="odd-clean"${state.oddClean ? " checked" : ""}> Only where no reason is known yet</label></div>
+    <div class="y-key"><span><i class="k-score"></i>Overall</span><span><i class="k-tick"></i>Each multiple</span><span><i class="k-market"></i>Typical stock</span></div>
+    <div class="odd-grid">${block("below")}<div>${block("above")}${block("firm")}${block("mixed")}</div></div>
+    <p class="hint">Usual means the stock's own average P/E, P/B and EV/EBITDA since 2023. SD is standard deviation: about 1 is normal movement, 2 or more is rare. A low price can be deserved, and the app only knows the news that has been written into tickers.json, so check why before acting.</p>`;
+  $("#odd-model").onchange = (e) => { state.oddModel = e.target.value; renderOdd(); };
+  $("#odd-clean").onchange = (e) => { state.oddClean = e.target.checked; renderOdd(); };
+}
+
+/** Top of the stock page: how unusual today's price is, and what might explain it. */
+function oddPanel(s) {
+  const a = s.anomaly;
+  if (!a) return "";
+  const list = (title, items, cls, icon) => (items.length ? `<div><h3>${title}</h3><ul class="checks">${items.map((t) => `<li class="${cls}"><i aria-hidden="true">${icon}</i><span>${esc(t)}.</span></li>`).join("")}</ul></div>` : "");
+  const news = `https://news.google.com/search?q=${encodeURIComponent(`saham ${s.code}`)}&hl=id&gl=ID&ceid=ID:id`;
+  return `<section class="panel wide odd-panel"><div class="h-row"><h2>${kindText(s)}</h2><b class="total ${a.score < 0 ? "low" : "high"}">${sdText(a.score)}</b></div>
+    ${ruler(s)}
+    <p class="hint">${Object.entries(a.z).map(([k, z]) => `${YARDS[k]} ${sdText(z)}`).join(", ")}. The typical stock is at ${sdText(state.meta.market_score)}.${a.since && a.kind !== "usual" ? ` In this group since ${date(a.since)}.` : ""}</p>
+    <div class="odd-why">${list("Could justify a lower price", a.worse, "no", "▼")}${list("Could justify a higher price", a.better, "yes", "▲")}</div>
+    ${!a.worse.length && !a.better.length ? `<p>Nothing unusual stands out in the accounts themselves.</p>` : ""}
+    ${s.hsc ? `<p class="warn"><b>High shareholding concentration (HSC).</b> The largest holders own ${nf(s.hsc.share, 1)}%, so few shares trade. Index providers have been removing such stocks, which forces some funds to sell. <a href="${esc(s.hsc.url)}" target="_blank" rel="noopener">Source</a>, holdings on ${date(s.hsc.as_of)}.</p>` : ""}
+    ${s.news ? `<p class="warn"><b>${s.news.kind === "reason" ? "In the news." : "News checked."}</b> ${esc(s.news.text)} ${(s.news.urls || []).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">Source${s.news.urls.length > 1 ? ` ${i + 1}` : ""}</a>`).join(", ")}${s.news.urls?.length ? ", checked" : "Checked"} ${date(s.news.date)}.</p>` : ""}
+    <p class="hint">The app cannot follow the news by itself. <a href="${esc(news)}" target="_blank" rel="noopener">Search news about ${s.code}</a> before drawing a conclusion.</p></section>`;
+}
+
+/* ================= 6. Stock page ================= */
 const stat = (label, value, sub = "") =>
   `<div><dt>${label}</dt><dd>${value}${sub ? `<small>${sub}</small>` : ""}</dd></div>`;
 const reasons = (list) => `<ul>${list.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`;
@@ -472,7 +563,7 @@ function renderDetail(s) {
   const dividendSeries = [{ label: "Dividend a share", data: s.dividends.map(([, v]) => v), color: AQUA }];
 
   el.innerHTML = `
-    <div class="d-nav"><a href="#/">← All stocks</a>
+    <div class="d-nav"><a href="${state.list}">← ${state.list === "#/all" ? "All stocks" : "Anomalies"}</a>
       <button type="button" id="watch" aria-pressed="${watching}">${watching ? "Watching" : "Watch"}</button></div>
     <header class="d-head">
       <div><h1>${s.code}</h1><p>${esc(s.name)}<br><small>${esc(s.model_label)}${s.industry ? `, ${esc(s.industry)}` : ""}</small></p></div>
@@ -482,6 +573,7 @@ function renderDetail(s) {
     ${s.stale ? `<p class="notice">The last update failed for this stock. Figures are from ${date(s.fetched_at.slice(0, 10))}.</p>` : ""}
 
     <div class="grid-2">
+      ${s.withheld ? "" : oddPanel(s)}
       <section class="panel fair">
         <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
         ${gauge(s)}${verdict(s)}
@@ -531,7 +623,7 @@ function renderDetail(s) {
   };
 }
 
-/* ================= 6. Charts (Chart.js) ================= */
+/* ================= 7. Charts (Chart.js) ================= */
 const INK = "#ecf2ee", MUTED = "#9db3b0", GRID = "#2b4548", SURFACE = "#16282b";
 
 function baseOptions(format, tick) {
@@ -707,25 +799,34 @@ function drawCharts(s, finance, dividendSeries, years, divLabels) {
   });
 }
 
-/* ================= 7. Start-up and navigation ================= */
+/* ================= 8. Start-up and navigation ================= */
 function route() {
   if (!state.meta) return;
   const code = decodeURIComponent(location.hash.replace(/^#\/?/, "")).toUpperCase();
   const stock = state.stocks.find((s) => s.code === code);
-  const wasList = !$("#screener").hidden;
+  const wasList = $("#detail").hidden;
+  const all = !stock && Boolean(code);   // #/all, and unknown codes, open the full list
+  document.querySelectorAll(".views a").forEach((a) => {
+    const on = !stock && a.dataset.view === (all ? "all" : "odd");
+    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  });
   if (stock) {
     if (wasList) state.listScroll = scrollY;
-    $("#screener").hidden = true;
+    $("#screener").hidden = $("#odd").hidden = true;
     $("#detail").hidden = false; // visible before drawing, so the charts can measure themselves
     renderDetail(stock);
     document.title = `${stock.code}: ${rp(stock.price)}, fair value ${rp(stock.valuation.fair_value)}`;
     scrollTo(0, 0);
   } else {
+    const list = all ? "#/all" : "#/";
+    if (list !== state.list) state.listScroll = 0;
+    state.list = list;
     $("#detail").hidden = true;
-    $("#screener").hidden = false;
-    renderScreener();
+    $("#screener").hidden = !all;
+    $("#odd").hidden = all;
+    all ? renderScreener() : renderOdd();
     document.title = "Nilai Wajar: Indonesian stock research";
-    if (!wasList) scrollTo(0, state.listScroll);
+    scrollTo(0, wasList ? 0 : state.listScroll);
   }
   placeNotice();
 }
