@@ -71,6 +71,7 @@ Optional settings for one stock:
 
 - `"model"`: force a valuation model when Yahoo's sector is wrong.
   Use `bank`, `property`, `cyclical`, `tech` or `consumer`.
+- `"ev_ebitda"`: the EV/EBITDA multiple to aim for, tech and telco only. Towers use 8 and DCII uses 18.
 - `"normalise_from_year"`: ignore older years when working out mid-cycle earnings. ADRO uses 2025
   because it separated its thermal coal business (AADI) at the end of 2024.
 
@@ -155,6 +156,15 @@ meaning are at the top of `scripts/fetch_data.py`; add any of them to the `assum
 
 A method that cannot be calculated drops out and the others share its weight. Each stock page shows
 every method, its value and its weight.
+
+**Price against its own history.** Separate from the fair value, each stock page shows the price implied by its own
+median P/E, P/B and EV/EBITDA, and by the mean plus or minus 1 and 2 standard deviations (SD). They use weekly prices
+and the accounts that were public at the time, going back to 2023. The screener has a column for each.
+A multiple is left out when losses or tiny profits make its history unusable. Banks have no EV/EBITDA.
+
+**Rough estimates.** A fair value is marked "rough" when the methods disagree widely, only one method works, the
+result is less than a third or more than three times the price, there are under 3 years of accounts, or the
+company makes a loss. Rough estimates are listed last and can be hidden with a filter.
 
 **Stars.** The bands are 0.75 / 0.90 / 1.10 / 1.25 at medium uncertainty. They are narrower at low
 uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every

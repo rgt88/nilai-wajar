@@ -86,7 +86,6 @@ EV_EBITDA_ANCHORS = [
     ("telecom", 5.5), ("broadcast", 7.0), ("entertainment", 7.0),
     ("electronics & computer distribution", 6.0), ("information technology services", 8.0),
     ("software", 12.0), ("internet", 12.0),
-    ("real estate services", 18.0),   # Yahoo's industry for the data centre operator DCII
 ]
 PE_ANCHORS = [
     ("coal", 6.5), ("oil", 7.0), ("gold", 13.0), ("metal", 11.0), ("nickel", 11.0),
@@ -254,6 +253,7 @@ INCOME_FIELDS = {
     "gross_profit": ["GrossProfit"],
     "ebit": ["OperatingIncome", "TotalOperatingIncomeAsReported", "EBIT"],
     "ebitda": ["NormalizedEBITDA", "EBITDA"],
+    "depreciation": ["ReconciledDepreciation", "DepreciationAndAmortizationInIncomeStatement"],
     "interest": ["InterestExpense", "InterestExpenseNonOperating"],
     "nii": ["NetInterestIncome"],
     "pretax": ["PretaxIncome"],
@@ -523,10 +523,66 @@ def detect_model(sector, industry):
     return "consumer"
 
 
-def price_near(weekly, date, days=21):
-    """Weekly close on or just after a date (used for historical multiples)."""
-    end = (datetime.strptime(date, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
-    return next((weekly[d] for d in sorted(weekly) if date <= d <= end), None)
+# Multiples above these are left out of the history: they come from near-zero profits.
+MULTIPLE_CAPS = {"pe": 100, "pb": 60, "ev_ebitda": 60}
+
+
+def multiple_history(m, raw):
+    """
+    Weekly P/E, P/B and EV/EBITDA since the first annual report Yahoo has, with their median, mean
+    and standard deviation, and the share price each of those would imply today.
+
+    Every week uses the accounts investors could already read: a year's figures count from 90 days
+    after the year end, and the latest quarter from 30 days after the quarter end.
+    Returns (yardsticks, steps). The app rebuilds the weekly lines from the steps.
+    """
+    def after(day, days):
+        return (datetime.strptime(day[:10], "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
+
+    steps = []
+    for y in m["years"]:
+        sh = y["adj_shares"]
+        steps.append([after(y["date"], 90), y["ni"] / sh, y["equity"] / sh,
+                      div(y.get("ebitda"), sh), (y["debt"] - y["cash"]) / sh])
+    now = [m["eps"], m["bvps"], div(m["ebitda"], m["shares"]), m["net_debt"] / m["shares"]]
+    quarter = (raw.get("latest") or {}).get("date")
+    if quarter and quarter > m["years"][-1]["date"]:
+        steps.append([min(after(quarter, 30), m["price_date"])] + now)
+    else:
+        steps[-1][1:] = now
+
+    parent, bank = m["parent_share"], m["model"] == "bank"
+    lines = {"pe": [], "pb": [], "ev_ebitda": []}
+    for week, close in sorted(raw["weekly"].items()):
+        step = next((x for x in reversed(steps) if x[0] <= week), None)
+        if not step:
+            continue
+        _, eps, bvps, ebitda, net_debt = step
+        lines["pe"].append(div(close, pos(eps)))
+        lines["pb"].append(div(close, pos(bvps)))
+        if not bank:
+            lines["ev_ebitda"].append(div(close / parent + net_debt, pos(ebitda)))
+
+    price_for = {
+        "pe": lambda x: x * m["eps"] if pos(m["eps"]) else None,
+        "pb": lambda x: x * m["bvps"] if pos(m["bvps"]) else None,
+        "ev_ebitda": lambda x: group_equity_per_share(m, x * m["ebitda"]) if pos(m["ebitda"]) else None,
+    }
+    out = {}
+    for k, values in lines.items():
+        good = [v for v in values if v is not None and 0 < v <= MULTIPLE_CAPS[k]]
+        # Skip a yardstick with under a year of usable weeks, or with too many weeks left out.
+        if len(good) < max(52, 0.6 * len(values)):
+            continue
+        mu, sd, mid = sum(good) / len(good), st.pstdev(good), st.median(good)
+        points = {"median": mid, "mean": mu, "minus1": mu - sd, "plus1": mu + sd,
+                  "minus2": mu - 2 * sd, "plus2": mu + 2 * sd}
+        price = {name: (lambda p: p if p and p > 0 else None)(price_for[k](x) if x > 0 else None)
+                 for name, x in points.items()}
+        out[k] = {"now": m.get(k), "median": mid, "mean": mu, "sd": sd, "weeks": len(good),
+                  "since": steps[0][0][:4], "price": price,
+                  "z": (m[k] - mu) / sd if m.get(k) and sd > 0 else None}
+    return out, steps
 
 
 def model_of(raw, cfg):
@@ -563,6 +619,7 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
     raw, m["corrections"], m["manual_rejected"] = apply_corrections(raw, m["manual"])
     m["name"] = first(cfg.get("name"), raw.get("name"), raw["ticker"])
     m["sector"], m["industry"] = raw.get("sector"), raw.get("industry")
+    m["ev_ebitda_anchor"] = num(cfg.get("ev_ebitda"))   # optional per-stock multiple from tickers.json
     m["model"] = model_of(raw, cfg)
     if not (cfg.get("model") or raw.get("sector")):
         m["warnings"].append("Yahoo gave no sector, so the general DCF + P/E model was used. "
@@ -606,6 +663,11 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
     for y in years:
         y["fcf"] = first(y.get("fcf"), y["ocf"] + y["capex"]
                          if y.get("ocf") is not None and y.get("capex") is not None else None)
+        # EBITDA cannot be smaller than operating profit. Where Yahoo says so, it is rebuilt from
+        # operating profit + depreciation, or left out when depreciation is missing too.
+        ebit, dep = y.get("ebit"), y.get("depreciation")
+        if ebit is not None and (y.get("ebitda") is None or y["ebitda"] < ebit):
+            y["ebitda"] = ebit + abs(dep) if dep is not None else None
         y["debt"] = first(y.get("debt"), 0.0)
         y["cash"] = first(y.get("cash"), 0.0)
         y["equity_total"] = first(y.get("equity_total"), y["equity"] + (y.get("minority") or 0))
@@ -688,15 +750,11 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
         factor = math.prod([r for d, r in splits if d > y["date"]] or [1])
         if factor != 1 and abs(sh * factor / shares - 1) < abs(sh / shares - 1):
             sh *= factor
-        px = price_near(raw["weekly"], y["date"])
-        cap = px * sh if px else None
-        y["pe"] = div(cap, pos(y["ni"]))
-        y["pb"] = div(cap, pos(y["equity"]))
-        y["ev_ebitda"] = div(cap / parent_share + y["debt"] - y["cash"], pos(y.get("ebitda"))) if cap else None
+        y["adj_shares"] = sh
 
-    m["hist_pe"] = median([y["pe"] for y in years if y["pe"] and y["pe"] < 60], 2)
-    m["hist_pb"] = median([y["pb"] for y in years], 2)
-    m["hist_ev_ebitda"] = median([y["ev_ebitda"] for y in years if (y["ev_ebitda"] or 0) > 0], 2)
+    m["yardsticks"], m["steps"] = multiple_history(m, raw)
+    m["hist_pe"], m["hist_pb"], m["hist_ev_ebitda"] = (
+        (m["yardsticks"].get(k) or {}).get("median") for k in ("pe", "pb", "ev_ebitda"))
 
     # ---- Returns, growth, leverage ----
     m["roe"] = div(m["net_income"], pos((equity + last["equity"]) / 2))
@@ -791,6 +849,12 @@ def check_yahoo_data(m, raw, bal):
     age = (today - datetime.strptime(m["balance_date"][:10], "%Y-%m-%d").date()).days
     add("Balance sheet is under 9 months old", age <= 275, f"{age} days old")
 
+    reported = (raw.get("latest") or {}).get("shares")
+    if reported:
+        gap = m["shares"] / reported - 1
+        add("Share count matches the latest balance sheet", abs(gap) <= 0.10,
+            f"{gap:+.1%} difference" + ("; new shares may have been issued" if gap > 0.10 else ""))
+
     changes = raw.get("restated") or []
     add("Past years are unchanged since they were first downloaded", not changes,
         "; ".join(f"{what} changed {by:+.0%} on {day}" for day, what, by in changes) or "no changes")
@@ -831,7 +895,14 @@ def dcf_per_share(m, A):
     kd = (A["risk_free_rate"] + A["debt_spread"]) * (1 - A["corporate_tax_rate"])
     interest = m["years"][-1].get("interest")
     after_tax_interest = abs(interest) * (1 - A["corporate_tax_rate"]) if interest else m["debt"] * kd
-    fcff = margin * m["revenue"] + after_tax_interest
+    fcf, capped = margin * m["revenue"], ""
+    # Free cash flow far above profit rarely lasts: it often leaves out shop or tower rent (leases)
+    # or reflects low investment. At most 1.3x normal group profit is counted.
+    profit = max(clean([(m["net_income"] or 0) / m["parent_share"],
+                        mean([y.get("ni_total") or y["ni"] for y in m["years"][-3:]])]))
+    if profit > 0 and fcf > 1.3 * profit:
+        fcf, capped = 1.3 * profit, " (limited to 1.3x profit)"
+    fcff = fcf + after_tax_interest
     if fcff <= 0:
         return None, "Free cash flow is negative through the cycle"
     g1, r = stage1_growth(m, A), m["wacc"]
@@ -844,7 +915,7 @@ def dcf_per_share(m, A):
         value += cf / (1 + r) ** year
     value += cf * (1 + gt) / (r - gt) / (1 + r) ** 10
     return group_equity_per_share(m, value), \
-        f"Normal free cash flow margin {margin:.1%}, growth {g1:.1%} fading to {gt:.1%}, WACC {r:.1%}"
+        f"Normal free cash flow margin {margin:.1%}{capped}, growth {g1:.1%} fading to {gt:.1%}, WACC {r:.1%}"
 
 
 def value_bank(m, A, peers):
@@ -886,7 +957,7 @@ def value_bank(m, A, peers):
         # A bank that earns less than its cost of equity is not worth more than book value,
         # whatever investors once paid for it.
         pb = min(m["hist_pb"], 1.0) if roe < coe else m["hist_pb"]
-        out.append(("Own P/B band", pb * bvps, 0.20, f"Median year-end P/B of {m['hist_pb']:.2f}x"
+        out.append(("Own P/B band", pb * bvps, 0.20, f"Median P/B of {m['hist_pb']:.2f}x since {m['yardsticks']['pb']['since']}"
                     + (", limited to 1.0x because ROE is below the cost of equity" if pb < m["hist_pb"] else "")))
     return out
 
@@ -894,9 +965,6 @@ def value_bank(m, A, peers):
 def value_property(m, A, peers):
     """Historical P/B band + RNAV proxy + small P/E cross-check."""
     out = []
-    if m["hist_pb"] and pos(m["bvps"]):
-        out.append(("Own P/B band", m["hist_pb"] * m["bvps"], 0.45,
-                    f"Median year-end P/B of {m['hist_pb']:.2f}x on book value Rp {m['bvps']:,.0f}"))
     # A published RNAV from manual_data.json is used when there is a recent one. Otherwise book
     # cost is revalued, because Yahoo has no market value for land banks.
     published = manual.latest(m["manual"], "rnav_per_share", datetime.now(WIB).date())
@@ -905,6 +973,12 @@ def value_property(m, A, peers):
         assets = 0.55 * m["assets"]
     rnav = (m["equity_total"] + A["property_revaluation"] * assets) * m["parent_share"] / m["shares"]
     rnav = published or rnav
+    if m["hist_pb"] and pos(m["bvps"]) and rnav > 0:
+        # Investors sometimes paid far more than all the land is worth. That is not repeated here.
+        band = m["hist_pb"] * m["bvps"]
+        out.append(("Own P/B band", min(band, rnav), 0.45,
+                    f"Median P/B of {m['hist_pb']:.2f}x since {m['yardsticks']['pb']['since']} on book value Rp {m['bvps']:,.0f}"
+                    + (", limited to the full RNAV" if band > rnav else "")))
     leverage = clamp(0.25 * max(m["net_debt_equity"] or 0, 0), 0, 0.20)
     discount = clamp(A["property_nav_discount"] + leverage, 0, 0.85)
     if rnav > 0:
@@ -956,7 +1030,8 @@ def value_tech(m, A, peers):
     m["stage"] = ("Mature, cash-generative" if mature else "Profitable, uneven free cash flow" if profitable
                   else "Growth or early profitability")
     mult = target_multiple(m["hist_ev_ebitda"] if mature else None,
-                           anchor(EV_EBITDA_ANCHORS, m["industry"], 8.0), peers.get("ev_ebitda"))
+                           m["ev_ebitda_anchor"] or anchor(EV_EBITDA_ANCHORS, m["industry"], 8.0),
+                           peers.get("ev_ebitda"))
     big_associates = m["assets"] and m["associates"] > 0.12 * m["assets"]
 
     if pos(m["ebitda"]):
@@ -1031,6 +1106,20 @@ def run_valuation(m, A, peers):
         m["p_fv"] = m["price"] / fair
         m["upside"] = fair / m["price"] - 1
         m["margin_of_safety"] = 1 - m["price"] / fair
+    # Estimates that should not be compared with the others are marked "rough" in the app.
+    rough = []
+    if fair:
+        if m["dispersion"] and m["dispersion"] > 0.8:
+            rough.append("the methods disagree widely")
+        if len(usable) == 1:
+            rough.append("only one method could be used")
+        if m["p_fv"] < 1 / 3 or m["p_fv"] > 3:
+            rough.append("the result is very far from the market price")
+        if len(m["years"]) < 3:
+            rough.append("there are fewer than 3 years of accounts")
+        if (m["net_income"] or 0) <= 0:
+            rough.append("the company is making a loss")
+    m["rough"] = rough
     if m["dispersion"] and m["dispersion"] > 0.8:
         m["warnings"].append("The valuation methods disagree widely. Treat the fair value as a rough guide.")
 
@@ -1350,7 +1439,7 @@ def export_stock(m, raw, A, peers, leader, market_pe):
         "checks": localise(m["checks"]), "withheld": m.get("withheld"),
         **pick("price", "prev_close", "change", "price_date", "volume", "market_cap", "shares"),
         "stale": bool(raw.get("stale") or raw.get("price_stale")), "fetched_at": raw["fetched_at"],
-        "valuation": {**pick("fair_value", "p_fv", "upside", "margin_of_safety", "dispersion", "methods",
+        "valuation": {**pick("fair_value", "p_fv", "upside", "margin_of_safety", "dispersion", "methods", "rough",
                              "coe", "wacc", "beta", "stage"), **stars},
         "moat": localise(rate_moat(m, leader)), "uncertainty": localise(uncertainty),
         "capital_allocation": localise(rate_capital_allocation(m)),
@@ -1366,6 +1455,7 @@ def export_stock(m, raw, A, peers, leader, market_pe):
         "financials": {"years": [y["year"] for y in chart_years],
                        **{k: [y.get(k) for y in chart_years]
                           for k in ("revenue", "ni", "debt", "equity", "ocf", "capex", "fcf")}},
+        "yardsticks": m["yardsticks"], "steps": m["steps"], "parent_share": m["parent_share"],
         "dividends": m["dps_by_year"],
         "history": {"dates": [d for d, _ in weekly], "closes": [round(c, 1) for _, c in weekly]},
         "currency_note": None if m["fin_currency"] == "IDR"
@@ -1377,6 +1467,7 @@ def export_stock(m, raw, A, peers, leader, market_pe):
         result["stats"] = {k: None for k in result["stats"]}
         result["market_cap"] = result["shares"] = result["dividend_outlook"] = None
         result["financials"] = {k: [] for k in result["financials"]}
+        result["yardsticks"], result["steps"] = {}, []
     return result
 
 
