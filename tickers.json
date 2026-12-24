@@ -58,7 +58,7 @@
     {"ticker": "DSSA.JK", "name": "Dian Swastatika Sentosa"},
     {"ticker": "ELSA.JK", "name": "Elnusa"},
     {"ticker": "EMAS.JK", "name": "Merdeka Gold Resources"},
-    {"ticker": "EMTK.JK", "name": "Elang Mahkota Teknologi", "model": "tech"},
+    {"ticker": "EMTK.JK", "name": "Elang Mahkota Teknologi", "model": "tech", "news": {"kind": "reason", "text": "The profit drop comes mainly from investments, not from the main business: 2025 included about Rp 3.9 trillion of investment gains and Rp 3.1 trillion from taking control of Bukalapak, while the first half of 2026 had a Rp 2.3 trillion investment loss. Revenue rose 15.8% in nine months, partly because Bukalapak has only been included since February 2025.", "date": "2026-12-24", "urls": ["https://market.bisnis.com/read/20260326/192/1962360/laba-emtek-emtk-melonjak-361-jadi-rp678-triliun-pada-2025", "https://wartaekonomi.co.id/read626578/emtek-emtk-berbalik-rugi-rp320-miliar-meski-pendapatan-tumbuh-2-digit", "https://premium.bisnis.com/read/20261117/656/2021913/adu-kinerja-grup-emtek-dan-prospek-saham-emtk-buka-scma-same-hingga-rsgk"]}},
     {"ticker": "ENRG.JK", "name": "Energi Mega Persada"},
     {"ticker": "ERAA.JK", "name": "Erajaya Swasembada"},
     {"ticker": "ESSA.JK", "name": "ESSA Industries Indonesia"},

@@ -157,19 +157,36 @@ meaning are at the top of `scripts/fetch_data.py`; add any of them to the `assum
 A method that cannot be calculated drops out and the others share its weight. Each stock page shows
 every method, its value and its weight.
 
-**Anomalies (the first page).** Each stock's P/E, P/B and EV/EBITDA is compared with its own average since 2023, in
-standard deviations (SD), and combined with weights that suit the sector: P/B counts most for banks, property and
-commodities, P/E for consumer companies and EV/EBITDA for tech and telco. The typical stock's score is shown too, so a
-fall in the whole market does not turn every stock into an anomaly.
+**Anomalies (the first page).** Each stock is judged twice against its own past, in standard deviations (SD):
+
+- **Fundamentals:** P/E, P/B and EV/EBITDA against their own averages since 2023, with weights that suit the sector.
+- **Price:** the distance from the average price since 2023 (40%), the distance from the 40-week average (30%) and the move
+  over a year against the stock's normal movement (30%).
 
 | Group | Rule |
 |---|---|
-| Far below usual | 1.5 SD or more under its own average, and 0.6 SD further down than the typical stock |
-| Far above usual | 1.5 SD or more over its own average |
-| Not cheap while the market is | At least 1 SD higher than the typical stock |
+| Low on both, or on one of them | 1.5 SD or more under its own past, and 0.6 SD further down than the typical stock |
+| Far above usual | 1.5 SD or more over its own past, on either side |
+| Not cheap while the market is | Fundamentals at least 1 SD higher than the typical stock |
 | Multiples disagree | One multiple is 1 SD or more above usual while another is below usual |
 
-The app lists reasons it can find in the accounts, such as falling profit, lower ROE, new shares or weak interest cover.
+**Direction of the business** counts up to seven measures: profit over 12 months, profit in the latest quarter, ROE, revenue,
+EBITDA, cash flow and net debt (for banks: profit, latest quarter, ROE and bad loans). If a third or more point up, on balance, it is
+"Improving"; a third or more down is "Weakening". It never changes the two scores.
+
+**Track record.** Every update repeats the test: stocks that would have been flagged in the past, using only what was known
+then, are followed for 26 and 52 weeks and compared with the typical stock. On 23 December 2026 the "low on both" flag had beaten
+the typical stock in only 39% of cases after half a year and 32% after a year. So it finds stocks worth studying, not stocks to buy.
+The test covers only stocks on today's list, leaves out dividends, overlaps in time and spans less than three years.
+
+Two safeguards against misleading multiples:
+
+- When profit is under half its usual level (median of the last three years), P/E is not counted, because it shoots up even
+  when the share is cheap. EV/EBITDA is treated the same way. Price/sales takes over the weight of a multiple that is set aside or missing.
+- The share price is scored apart from fundamentals, because it ignores whether the business grew.
+
+The opposite case, a profit of at least twice its usual level that makes P/E look low, is only pointed out, not corrected.
+
 It cannot follow the news by itself. Two things in `tickers.json` fill that gap, and both go out of date:
 
 - `"hsc"`: IDX's list of stocks with high shareholding concentration. IDX reviews it often, so update it monthly.
@@ -214,6 +231,7 @@ stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
     tickers.json                        stock list and assumptions (edit this)
     manual_data.json                    figures you enter by hand (edit this)
     scripts/fetch_data.py               download, valuation, scores
+    scripts/signals.py                  price view, grouping rule and track record
     scripts/manual_data.py              checks on the manual figures
     .github/workflows/update_data.yml   schedule and publishing
     index.html  style.css  app.js       the app

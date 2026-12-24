@@ -52,7 +52,7 @@ const moveClass = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const RISK = ["Low", "Medium", "High", "Very High"];
 const state = {
   meta: null, stocks: [], tab: "all", query: "", sort: { key: "upside", dir: -1 },
-  watch: new Set(), charts: [], listScroll: 0, list: "#/", oddModel: "", oddClean: false,
+  watch: new Set(), charts: [], listScroll: 0, list: "#/", oddModel: "", oddTrend: "", oddClean: false,
 };
 
 // Storage can be blocked (private mode), so every access is guarded.
@@ -167,7 +167,11 @@ const COLUMNS = [
   ...[["pe", "P/E"], ["pb", "P/B"], ["ev_ebitda", "EV/EBITDA"]].map(([k, name]) => ({
     key: `to-${k}`, label: `% to median ${name}`, get: (s) => toPrice(s, k, "median"),
     cell: (s) => `<span class="${moveClass(toPrice(s, k, "median"))}">${signed(toPrice(s, k, "median"), 0)}</span>` })),
-  { key: "z", label: "Vs usual", get: (s) => s.anomaly?.score, low: true, cell: (s) => sdText(s.anomaly?.score) },
+  { key: "to-ps", label: "% to median P/S", get: (s) => toPrice(s, "ps", "median"),
+    cell: (s) => `<span class="${moveClass(toPrice(s, "ps", "median"))}">${signed(toPrice(s, "ps", "median"), 0)}</span>` },
+  { key: "pz", label: "Price vs past", get: (s) => s.anomaly?.price?.score, low: true, cell: (s) => sdText(s.anomaly?.price?.score) },
+  { key: "z", label: "Fundamentals vs past", get: (s) => s.anomaly?.score, low: true, cell: (s) => sdText(s.anomaly?.score) },
+  { key: "biz", label: "Business", get: (s) => ({ Improving: 3, Steady: 2, Mixed: 1, Weakening: 0 })[s.anomaly?.business], cell: (s) => s.anomaly?.business || DASH },
   { key: "score", label: "Snowflake", get: (s) => (s.withheld ? null : s.snowflake.total), cell: (s) => (s.withheld ? DASH : `${s.snowflake.total}/30`) },
   { key: "moat", label: "Moat", get: (s) => (s.withheld ? null : s.moat.score), cell: (s) => (s.withheld ? DASH : s.moat.rating.replace(" Moat", "")) },
   { key: "risk", label: "Uncertainty", get: (s) => (s.withheld ? null : -RISK.indexOf(s.uncertainty.rating)), cell: (s) => (s.withheld ? DASH : s.uncertainty.rating) },
@@ -303,14 +307,15 @@ function gauge(s) {
 }
 
 /** One bar per yardstick: the price range from -1 SD to +1 SD, with the median, against today's price. */
-const YARDS = { pe: "P/E", pb: "P/B", ev_ebitda: "EV/EBITDA" };
+const YARDS = { price: "Price", pe: "P/E", pb: "P/B", ev_ebitda: "EV/EBITDA", ps: "P/S" };
+const yardValue = (k, v) => (k === "price" ? rp(v) : times(v, 2));
 const POINTS = [["plus2", "Mean +2 SD"], ["plus1", "Mean +1 SD"], ["mean", "Mean"], ["median", "Median"], ["minus1", "Mean \u22121 SD"], ["minus2", "Mean \u22122 SD"]];
 
 function yardstickPanel(s) {
   const keys = Object.keys(YARDS).filter((k) => s.yardsticks[k]);
   const fv = s.valuation.fair_value;
-  const missing = Object.keys(YARDS).filter((k) => !s.yardsticks[k] && !(k === "ev_ebitda" && s.model === "bank"));
-  const why = `${missing.length ? `${missing.map((k) => YARDS[k]).join(" and ")} left out: not enough usable history${missing.includes("pe") ? " (losses or very small profits)" : ""}. ` : ""}${s.model === "bank" ? "EV/EBITDA does not apply to banks." : ""}`;
+  const missing = Object.keys(YARDS).filter((k) => !s.yardsticks[k] && !(["ev_ebitda", "ps"].includes(k) && s.model === "bank"));
+  const why = `${missing.length ? `${missing.map((k) => YARDS[k]).join(" and ")} left out: not enough usable history${missing.includes("pe") ? " (losses or very small profits)" : ""}. ` : ""}${s.model === "bank" ? "EV/EBITDA and price/sales do not apply to banks." : ""}`;
   if (!keys.length) return `<section class="panel wide"><h2>Price against its own history</h2><p class="hint">${why}</p></section>`;
 
   // Shared price scale. Bars that reach too far are cut so the others stay readable.
@@ -319,18 +324,18 @@ function yardstickPanel(s) {
   const at = (p) => Math.min(Math.max((p || 0) / max, 0), 1) * 100;
   const rows = keys.map((k) => {
     const y = s.yardsticks[k], p = y.price, gap = toPrice(s, k, "median");
-    return `<li><div class="y-head"><b>${YARDS[k]}</b><span>now ${times(y.now, 2)}, median ${times(y.median, 2)}</span></div>
+    return `<li><div class="y-head"><b>${YARDS[k]}</b><span>now ${yardValue(k, y.now)}, median ${yardValue(k, y.median)}</span></div>
       <div class="y-track"><i class="y-range${(p.plus1 || 0) > max ? " cut" : ""}" style="left:${at(p.minus1)}%;width:${at(p.plus1) - at(p.minus1)}%"></i>
         ${has(p.median) && p.median <= max ? `<i class="y-median" style="left:${at(p.median)}%"></i>` : ""}<i class="y-price" style="left:${at(s.price)}%"></i></div>
-      <div class="y-foot"><span>At its median: <b>${rp(p.median)}</b> <b class="${moveClass(gap)}">${signed(gap)}</b></span><span>${sdText(y.z)} from mean</span></div></li>`;
+      <div class="y-foot"><span>At its median: <b>${rp(p.median)}</b> <b class="${moveClass(gap)}">${signed(gap)}</b></span><span>${!has(y.z) ? "no value now" : `${sdText(y.z)} from mean${has(s.anomaly?.aside?.[k]) ? ", not counted" : ""}`}</span></div></li>`;
   }).join("");
   const table = POINTS.map(([key, label]) => `<tr${key === "median" ? ' class="strong"' : ""}><th scope="row">${label}</th>${keys.map((k) => {
     const y = s.yardsticks[k], m = { median: y.median, mean: y.mean, plus1: y.mean + y.sd, plus2: y.mean + 2 * y.sd, minus1: y.mean - y.sd, minus2: y.mean - 2 * y.sd }[key];
     const p = y.price[key], g = toPrice(s, k, key);
-    return `<td>${has(p) ? `${rp(p)}<small class="${moveClass(g)}">${signed(g)}</small><small>${times(m, 2)}</small>` : DASH}</td>`;
+    return `<td>${has(p) ? `${rp(p)}<small class="${moveClass(g)}">${signed(g)}</small>${k === "price" ? "" : `<small>${times(m, 2)}</small>`}` : DASH}</td>`;
   }).join("")}</tr>`).join("");
   return `<section class="panel wide yard"><h2>Price against its own history</h2>
-    <p class="hint">What the share would cost if each multiple returned to its usual level since ${s.yardsticks[keys[0]].since}, on today's earnings and book value.</p>
+    <p class="hint">What the share would cost if each multiple returned to its usual level since ${s.yardsticks[keys[0]].since}, on today's earnings, book value and sales. The Price row looks only at the share price. P/S is price to sales.</p>
     <div class="y-key"><span><i class="k-price"></i>Last price ${rp(s.price)}</span><span><i class="k-median"></i>Median</span><span><i class="k-range"></i>Mean ±1 SD</span></div>
     <ul class="yards">${rows}</ul>
     <details class="as-table"><summary>All levels, with % from the last price</summary><div class="table-scroll"><table class="levels">
@@ -342,51 +347,83 @@ function yardstickPanel(s) {
 }
 
 /* ================= 5. Anomalies ================= */
-const KINDS = {
-  below: { title: "Far below usual", short: "Far below its usual price", side: "low",
-    text: "Clearly cheaper than investors normally price them, even after allowing for the whole market's fall or rise." },
-  above: { title: "Far above usual", short: "Far above its usual price", side: "high",
-    text: "Clearly more expensive than investors normally price them." },
+/** Where a stock belongs, from its fundamentals group and its price group. */
+const ZONES = {
+  both: { title: "Low on both", short: "Far below usual on fundamentals and price", side: "low",
+    text: "Cheap for what the company earns, owns or sells, and the share price itself is far below its past." },
+  value: { title: "Low on fundamentals only", short: "Far below usual on fundamentals", side: "low",
+    text: "Cheap for what the company earns, owns or sells, while the share price is not unusual. Often the business grew and the price did not follow." },
+  price: { title: "Low on price only", short: "Share price far below its past", side: "low",
+    text: "The share price is far below its past, but its valuation is not clearly cheaper than the rest of the market." },
+  high: { title: "Far above usual", short: "Far above usual", side: "high", text: "Well above its own habit on fundamentals, on price, or on both." },
   firm: { title: "Not cheap while the market is", short: "Priced as usual while most stocks are not", side: "high",
-    text: "Near their usual price while the typical stock is far below its own. Expensive compared with the rest." },
+    text: "Fundamentals near their usual valuation while the typical stock is far below its own. Expensive compared with the rest." },
   mixed: { title: "Multiples disagree", short: "Its multiples disagree", side: "mid",
-    text: "One multiple says expensive and another says cheap, often because profit jumped or collapsed. Check by hand." },
-  usual: { title: "Priced as usual", short: "Within its usual range", side: "mid", text: "" },
+    text: "One multiple says expensive and another says cheap. Check by hand." },
+  usual: { title: "As usual", short: "Within its usual range", side: "mid", text: "" },
 };
-const kindText = (s) => (s.anomaly.extreme && ["below", "above"].includes(s.anomaly.kind) ? `Extreme: ${KINDS[s.anomaly.kind].short.toLowerCase()}` : KINDS[s.anomaly.kind].short);
+function zone(s) {
+  const f = s.anomaly.kind, p = s.anomaly.price?.kind;
+  if (f === "below") return p === "below" ? "both" : "value";
+  if (f === "above" || p === "above") return "high";
+  if (f === "mixed") return "mixed";
+  return p === "below" ? "price" : f === "firm" ? "firm" : "usual";
+}
+const priceScore = (s) => s.anomaly?.price?.score;
+const TREND_ICON = { Improving: "▲", Weakening: "▼", Mixed: "◆", Steady: "■" };
+const trendTag = (s) => { const b = s.anomaly.business; return b ? `<span class="trend ${b.toLowerCase()}"><i aria-hidden="true">${TREND_ICON[b]}</i> Business ${b.toLowerCase()}</span>` : ""; };
+const spot = (z) => (Math.min(Math.max(z, -4), 4) + 4) / 8 * 100;
 
-/** Position of a stock's multiples on a -4..+4 SD ruler. */
-function ruler(s) {
-  const at = (z) => (Math.min(Math.max(z, -4), 4) + 4) / 8 * 100, a = s.anomaly;
-  const label = Object.entries(a.z).map(([k, z]) => `${YARDS[k]} ${sdText(z)}`).join(", ");
-  return `<div class="ruler" role="img" aria-label="${label}"><i class="mid"></i><i class="market" style="left:${at(state.meta.market_score)}%"></i>
-    ${Object.values(a.z).map((z) => `<i class="tick" style="left:${at(z)}%"></i>`).join("")}<i class="score ${a.score < 0 ? "low" : "high"}" style="left:${at(a.score)}%"></i></div>`;
+/** A -4..+4 SD ruler: a dot for the score, thin ticks for its parts and a brass line for the typical stock. */
+function ruler(label, score, parts, typical, mark = "dot") {
+  return `<div class="ruler" role="img" aria-label="${label} ${sdText(score)}, typical stock ${sdText(typical)}"><i class="mid"></i><i class="market" style="left:${spot(typical)}%"></i>
+    ${parts.filter(has).map((z) => `<i class="tick" style="left:${spot(z)}%"></i>`).join("")}<i class="score ${mark} ${score < 0 ? "low" : "high"}" style="left:${spot(score)}%"></i></div>`;
 }
 
 function oddRow(s) {
-  const a = s.anomaly;
-  const facts = [has(a.price_1y) ? `Price ${signed(a.price_1y, 0)} in a year` : "", has(a.profit_change) ? `profit ${signed(a.profit_change, 0)} vs ${a.profit_year}` : ""].filter(Boolean).join(", ");
+  const a = s.anomaly, cell = (name, z) => `<span>${name} <b class="${has(z) ? (z < 0 ? "low" : "high") : ""}">${sdText(z)}</b></span>`;
   return `<li><a href="#/${s.code}">
-    <div class="o-head"><span><b>${s.code}</b> <small>${esc(s.name)}</small></span><b class="${a.score < 0 ? "low" : "high"}">${sdText(a.score)}</b></div>
-    ${ruler(s)}
-    <div class="o-foot"><span>${facts}</span><span class="why${a.open ? " open" : ""}">${esc(a.verdict)}</span></div>
+    <div class="o-head"><span><b>${s.code}</b> <small>${esc(s.name)}</small></span>${trendTag(s)}</div>
+    <div class="o-two">${cell("Fundamentals", a.score)}${cell("Price", priceScore(s))}</div>
+    <div class="o-foot"><span>${has(a.price?.year_change) ? `Price ${signed(a.price.year_change, 0)} in a year` : ""}</span><span class="why${a.open ? " open" : ""}">${esc(a.verdict)}</span></div>
     ${s.hsc || s.news ? `<p class="o-note">${s.hsc ? `<b>HSC</b> ` : ""}${esc(s.news?.text || "On IDX's high shareholding concentration list.")}</p>` : ""}</a></li>`;
 }
 
-/** Every stock as one dot, stacked by distance from its own average. */
-function dotPlot(stocks) {
-  const W = 360, step = 0.25, lo = -4, col = {}, x = (z) => 8 + ((z - lo) / 8) * (W - 16);
-  const dots = [...stocks].sort((a, b) => a.anomaly.score - b.anomaly.score).map((s) => {
-    const bin = Math.round(Math.min(Math.max(s.anomaly.score, lo), 4) / step) * step;
-    col[bin] = (col[bin] || 0) + 1;
-    return { s, x: x(bin), n: col[bin] };
+/** Every stock as one dot: price against its past (across) and fundamentals (up). */
+function map2d(stocks) {
+  const list = stocks.filter((s) => has(priceScore(s))), W = 360, H = 300, L = 30, B = 34;
+  const cut = (v) => Math.min(Math.max(v, -4), 4), all = list.flatMap((s) => [cut(priceScore(s)), cut(s.anomaly.score)]);
+  const lo = Math.floor(Math.min(...all, -2)), hi = Math.ceil(Math.max(...all, 1));
+  const x = (v) => L + ((cut(v) - lo) / (hi - lo)) * (W - L - 8), y = (v) => 8 + ((hi - cut(v)) / (hi - lo)) * (H - B - 8);
+  const mp = state.meta.market_price_score, mf = state.meta.market_score, taken = [];
+  const dots = [...list].sort((a, b) => (ZONES[zone(a)].side === "mid" ? 0 : 1) - (ZONES[zone(b)].side === "mid" ? 0 : 1));
+  // Name the most unusual stocks, as long as the names do not touch each other.
+  [...list].filter((s) => ZONES[zone(s)].side !== "mid").sort((a, b) => Math.hypot(priceScore(b) - mp, b.anomaly.score - mf) - Math.hypot(priceScore(a) - mp, a.anomaly.score - mf)).forEach((s) => {
+    if (taken.length >= 12) return;
+    const px = x(priceScore(s)), py = y(s.anomaly.score);
+    // Try the right side, then the left. The name must stay inside the map and off the other dots and names.
+    const free = (from) => from > L && from + 32 < W - 4 && !taken.some((t) => Math.abs(t.from - from) < 34 && Math.abs(t.py - py) < 12)
+      && !list.some((o) => { const ox = x(priceScore(o)), oy = y(o.anomaly.score); return o !== s && ox > from - 5 && ox < from + 35 && Math.abs(oy - py) < 8; });
+    const from = [px + 6, px - 38].find(free);
+    if (from !== undefined) taken.push({ s, from, py, left: from < px });
   });
-  const H = Math.max(...Object.values(col)) * 8 + 34, base = H - 20, m = x(state.meta.market_score);
-  return `<svg class="dots" viewBox="0 0 ${W} ${H}" role="img" aria-label="Distribution of ${stocks.length} stocks by distance from their own usual valuation. The typical stock is at ${sdText(state.meta.market_score)}.">
-    <line class="axis" x1="8" x2="${W - 8}" y1="${base}" y2="${base}"/><line class="zero" x1="${x(0)}" x2="${x(0)}" y1="14" y2="${base}"/><line class="median" x1="${m}" x2="${m}" y1="14" y2="${base}"/>
-    ${dots.map((d) => `<circle class="${KINDS[d.s.anomaly.kind].side}" cx="${d.x.toFixed(1)}" cy="${base - 5 - (d.n - 1) * 8}" r="3.2"><title>${d.s.code} ${sdText(d.s.anomaly.score)}</title></circle>`).join("")}
-    <text x="${m}" y="9" text-anchor="middle">Typical stock ${sdText(state.meta.market_score)}</text><text x="${x(0) + 5}" y="22">Usual</text>
-    ${[-4, -2, 0, 2, 4].map((v) => `<text x="${x(v)}" y="${H - 5}" text-anchor="${v === -4 ? "start" : v === 4 ? "end" : "middle"}">${v > 0 ? "+" : ""}${v} SD</text>`).join("")}</svg>`;
+  const ticks = Array.from({ length: hi - lo + 1 }, (_, i) => lo + i), sd = (v) => `${v > 0 ? "+" : ""}${v}`;
+  return `<svg class="dots" viewBox="0 0 ${W} ${H}" role="img" aria-label="Map of ${list.length} stocks. Across: share price against its past. Up: valuation of fundamentals against its past. The lists below have the same information.">
+    <rect class="low-zone" x="${x(lo)}" y="${y(-1.5)}" width="${x(-1.5) - x(lo)}" height="${y(lo) - y(-1.5)}"/><text x="${x(lo) + 4}" y="${y(lo) - 5}">Low on both</text>
+    ${ticks.map((v) => `<line x1="${x(v)}" x2="${x(v)}" y1="${y(hi)}" y2="${y(lo)}"/><line x1="${x(lo)}" x2="${x(hi)}" y1="${y(v)}" y2="${y(v)}"/><text x="${x(v)}" y="${H - 20}" text-anchor="middle">${sd(v)}</text><text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${sd(v)}</text>`).join("")}
+    <line class="median" x1="${x(mp)}" x2="${x(mp)}" y1="${y(hi)}" y2="${y(lo)}"/><line class="median" x1="${x(lo)}" x2="${x(hi)}" y1="${y(mf)}" y2="${y(mf)}"/>
+    ${dots.map((s) => `<a href="#/${s.code}"><circle class="${ZONES[zone(s)].side}" cx="${x(priceScore(s)).toFixed(1)}" cy="${y(s.anomaly.score).toFixed(1)}" r="4"><title>${s.code}: fundamentals ${sdText(s.anomaly.score)}, price ${sdText(priceScore(s))}</title></circle></a>`).join("")}
+    ${taken.map((t) => `<text class="name" x="${t.left ? t.from + 32 : t.from}" y="${t.py + 4}"${t.left ? ' text-anchor="end"' : ""}>${t.s.code}</text>`).join("")}
+    <text x="${(L + W) / 2}" y="${H - 4}" text-anchor="middle">Share price, SD from its past</text></svg>`;
+}
+
+/** What happened to stocks that got the same flag before. Shown so that nobody takes the flag for a forecast. */
+function trackRecord(key) {
+  const g = state.meta.track_record?.groups?.[key], half = g?.["26"], year = g?.["52"];
+  if (!half) return "";
+  const who = { fundamentals: "stocks flagged on fundamentals", price: "stocks flagged on price", both: "stocks low on both" }[key];
+  const verdictText = half.beat < 0.47 ? "This flag has not been a good buy signal so far." : half.beat > 0.55 ? "This flag has done better than chance so far." : "This flag has done no better than chance so far.";
+  return `<p class="warn"><b>${verdictText}</b> Since ${date(state.meta.track_record.since)}, ${pct(half.beat, 0)} of ${who} did better than the typical stock over the next half year${year ? `, and ${pct(year.beat, 0)} over the next year` : ""}. Chance alone gives about 50%. This covers today's list of stocks, one short period and no dividends. Use the flag to choose what to study, not what to buy.</p>`;
 }
 
 function renderOdd() {
@@ -395,40 +432,56 @@ function renderOdd() {
     el.innerHTML = `<h1 class="o-title">Anomalies</h1><p class="hint">There is not enough history yet to say what is usual. See All stocks.</p>`;
     return;
   }
-  const pick = all.filter((s) => (!state.oddModel || s.model === state.oddModel) && (!state.oddClean || s.anomaly.open));
-  const typical = state.meta.market_score;
-  const mood = typical <= -0.5 ? `The whole market is priced low: a typical stock sits ${nf(-typical, 1)} SD below its own average. Only stocks well below that are listed as far below usual.`
-    : typical >= 0.5 ? `The whole market is priced high: a typical stock sits ${nf(typical, 1)} SD above its own average.` : "The market as a whole is priced close to usual.";
-  const block = (kind) => {
-    const rows = pick.filter((s) => s.anomaly.kind === kind).sort((a, b) => (kind === "below" ? 1 : -1) * (a.anomaly.score - b.anomaly.score));
+  const pick = all.filter((s) => (!state.oddModel || s.model === state.oddModel) && (!state.oddTrend || s.anomaly.business === state.oddTrend) && (!state.oddClean || s.anomaly.open));
+  const typical = state.meta.market_score, typicalPrice = state.meta.market_price_score;
+  const place = (v) => (v <= -0.5 ? `${nf(-v, 1)} SD below` : v >= 0.5 ? `${nf(v, 1)} SD above` : "close to");
+  const block = (key) => {
+    const total = (s) => s.anomaly.score + (priceScore(s) ?? 0);
+    const rows = pick.filter((s) => zone(s) === key).sort((a, b) => (ZONES[key].side === "low" ? 1 : -1) * (total(a) - total(b)));
     const body = rows.length ? `<ul class="odd-list">${rows.map(oddRow).join("")}</ul>` : `<p class="hint none">No stocks here right now.</p>`;
-    return kind === "mixed" ? `<details class="odd-block panel"><summary><h2>${KINDS[kind].title}</h2><b>${rows.length}</b></summary><p class="hint">${KINDS[kind].text}</p>${body}</details>`
-      : `<section class="odd-block panel"><div class="h-row"><h2>${KINDS[kind].title}</h2><b class="total">${rows.length}</b></div><p class="hint">${KINDS[kind].text}</p>${body}</section>`;
+    return ["mixed", "firm"].includes(key) ? `<details class="odd-block panel"><summary><h2>${ZONES[key].title}</h2><b>${rows.length}</b></summary><p class="hint">${ZONES[key].text}</p>${body}</details>`
+      : `<section class="odd-block panel"><div class="h-row"><h2>${ZONES[key].title}</h2><b class="total">${rows.length}</b></div><p class="hint">${ZONES[key].text}</p>${body}</section>`;
   };
+  const options = (list, now) => list.map(([k, v]) => `<option value="${k}"${now === k ? " selected" : ""}>${esc(v)}</option>`).join("");
   el.innerHTML = `<h1 class="o-title">Which stocks are priced unlike usual?</h1>
-    <p class="o-intro">${mood}</p>${dotPlot(all)}
-    <div class="o-filters"><label>Sector <select id="odd-model"><option value="">All</option>${Object.entries(state.meta.models).map(([k, v]) => `<option value="${k}"${state.oddModel === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+    <p class="o-intro">Each stock is judged twice against its own past: on fundamentals and on share price. Right now a typical stock is ${place(typical)} its past on fundamentals${has(typicalPrice) ? ` and ${place(typicalPrice)} on price` : ""}, so only stocks well beyond that are listed.</p>
+    <div class="map"><h2 class="map-title">Fundamentals (up) against price (across)</h2>${map2d(all)}</div>
+    <div class="y-key"><span><i class="k-score"></i>Unusually low</span><span><i class="k-score high"></i>High or firm</span><span><i class="k-score mid"></i>Others</span><span><i class="k-market"></i>Typical stock</span></div>
+    ${trackRecord("both") || trackRecord("fundamentals")}
+    <div class="o-filters"><label>Sector <select id="odd-model"><option value="">All</option>${options(Object.entries(state.meta.models), state.oddModel)}</select></label>
+      <label>Business <select id="odd-trend"><option value="">All</option>${options(Object.keys(TREND_ICON).map((k) => [k, k]), state.oddTrend)}</select></label>
       <label class="tick-box"><input type="checkbox" id="odd-clean"${state.oddClean ? " checked" : ""}> Only where no reason is known yet</label></div>
-    <div class="y-key"><span><i class="k-score"></i>Overall</span><span><i class="k-tick"></i>Each multiple</span><span><i class="k-market"></i>Typical stock</span></div>
-    <div class="odd-grid">${block("below")}<div>${block("above")}${block("firm")}${block("mixed")}</div></div>
-    <p class="hint">Usual means the stock's own average P/E, P/B and EV/EBITDA since 2023. SD is standard deviation: about 1 is normal movement, 2 or more is rare. A low price can be deserved, and the app only knows the news that has been written into tickers.json, so check why before acting.</p>`;
+    <div class="odd-grid">${block("both")}<div>${block("value")}${block("price")}${block("high")}${block("firm")}${block("mixed")}</div></div>
+    <p class="hint">Fundamentals compares P/E, P/B and EV/EBITDA with their own averages since 2023; P/S (price to sales) stands in when profit has collapsed or is negative. Price combines the distance from the average price since 2023, the distance from the 40-week average, and the move over a year. SD is standard deviation: about 1 is normal movement, 2 or more is rare. The app only knows the news that has been written into tickers.json, so check why before acting.</p>`;
   $("#odd-model").onchange = (e) => { state.oddModel = e.target.value; renderOdd(); };
+  $("#odd-trend").onchange = (e) => { state.oddTrend = e.target.value; renderOdd(); };
   $("#odd-clean").onchange = (e) => { state.oddClean = e.target.checked; renderOdd(); };
 }
 
-/** Top of the stock page: how unusual today's price is, and what might explain it. */
+/** Top of the stock page: how unusual the stock is on both sides, and what might explain it. */
 function oddPanel(s) {
   const a = s.anomaly;
   if (!a) return "";
+  const z = zone(s), p = a.price;
   const list = (title, items, cls, icon) => (items.length ? `<div><h3>${title}</h3><ul class="checks">${items.map((t) => `<li class="${cls}"><i aria-hidden="true">${icon}</i><span>${esc(t)}.</span></li>`).join("")}</ul></div>` : "");
   const news = `https://news.google.com/search?q=${encodeURIComponent(`saham ${s.code}`)}&hl=id&gl=ID&ceid=ID:id`;
-  return `<section class="panel wide odd-panel"><div class="h-row"><h2>${kindText(s)}</h2><b class="total ${a.score < 0 ? "low" : "high"}">${sdText(a.score)}</b></div>
-    ${ruler(s)}
-    <p class="hint">${Object.entries(a.z).map(([k, z]) => `${YARDS[k]} ${sdText(z)}`).join(", ")}. The typical stock is at ${sdText(state.meta.market_score)}.${a.since && a.kind !== "usual" ? ` In this group since ${date(a.since)}.` : ""}</p>
+  const side = (name, score, body) => `<div class="side"><div class="h-row"><h3>${name}</h3><b class="total ${has(score) ? (score < 0 ? "low" : "high") : ""}">${sdText(score)}</b></div>${body}</div>`;
+  const aside = Object.entries(a.aside || {}).map(([k, part]) => `${YARDS[k]} is not counted: ${k === "pe" ? "profit" : "EBITDA"} is only ${pct(Math.max(part, 0), 0)} of its usual level, which makes ${YARDS[k]} look high even when the share is not expensive.`);
+  const flag = z === "both" ? "both" : z === "value" ? "fundamentals" : z === "price" ? "price" : null;
+  const n = a.counts;
+  return `<section class="panel wide odd-panel"><h2>${ZONES[z].short}</h2>
+    <div class="sides">
+      ${side("Fundamentals", a.score, `${ruler("Fundamentals", a.score, Object.values(a.z), state.meta.market_score)}
+        <p class="hint">${Object.entries(a.z).map(([k, v]) => `${YARDS[k]} ${sdText(v)}`).join(", ")}. Typical stock ${sdText(state.meta.market_score)}.</p>${aside.length ? `<p class="warn">${aside.join(" ")}</p>` : ""}`)}
+      ${side("Price", p?.score, p ? `${ruler("Price", p.score, Object.values(p.parts), state.meta.market_price_score)}
+        <p class="hint">${[has(p.parts.average) ? `Average since ${s.yardsticks.price.since} ${sdText(p.parts.average)}` : "", has(p.trend_gap) ? `40-week average ${signed(p.trend_gap, 0)}${has(p.parts.trend) ? ` (${sdText(p.parts.trend)})` : ""}` : "", has(p.year_change) ? `one year ${signed(p.year_change, 0)} (${sdText(p.parts.year)})` : ""].filter(Boolean).join(", ")}. Typical stock ${sdText(state.meta.market_price_score)}. The price is ${pct(-p.from_high, 0)} under its 52-week high.</p>` : `<p class="hint">Not enough price history yet.</p>`)}
+    </div>
+    ${a.business ? `<div class="biz"><h3>Direction of the business</h3>${trendTag(s)}<p class="hint">Of ${n.of} measures, ${n.up} ${n.up === 1 ? "is" : "are"} better, ${n.down} ${n.down === 1 ? "is" : "are"} worse${n.of > n.up + n.down ? ` and ${n.of - n.up - n.down} did not clearly change` : ""}.</p></div>` : ""}
     <div class="odd-why">${list("Could justify a lower price", a.worse, "no", "▼")}${list("Could justify a higher price", a.better, "yes", "▲")}</div>
     ${!a.worse.length && !a.better.length ? `<p>Nothing unusual stands out in the accounts themselves.</p>` : ""}
     ${s.hsc ? `<p class="warn"><b>High shareholding concentration (HSC).</b> The largest holders own ${nf(s.hsc.share, 1)}%, so few shares trade. Index providers have been removing such stocks, which forces some funds to sell. <a href="${esc(s.hsc.url)}" target="_blank" rel="noopener">Source</a>, holdings on ${date(s.hsc.as_of)}.</p>` : ""}
     ${s.news ? `<p class="warn"><b>${s.news.kind === "reason" ? "In the news." : "News checked."}</b> ${esc(s.news.text)} ${(s.news.urls || []).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">Source${s.news.urls.length > 1 ? ` ${i + 1}` : ""}</a>`).join(", ")}${s.news.urls?.length ? ", checked" : "Checked"} ${date(s.news.date)}.</p>` : ""}
+    ${flag ? trackRecord(flag) : ""}
     <p class="hint">The app cannot follow the news by itself. <a href="${esc(news)}" target="_blank" rel="noopener">Search news about ${s.code}</a> before drawing a conclusion.</p></section>`;
 }
 
@@ -706,13 +759,13 @@ function priceChart(s, weeks) {
 
 /** Weekly P/E, P/B or EV/EBITDA, rebuilt from prices and the accounts known at the time. */
 function bandSeries(s, key) {
-  const cap = { pe: 100, pb: 60, ev_ebitda: 60 }[key];
+  const cap = { pe: 100, pb: 60, ev_ebitda: 60, ps: 100, price: Infinity }[key];
   const labels = [], data = [];
   s.history.dates.forEach((d, i) => {
     const step = s.steps.findLast((x) => x[0] <= d);
     if (!step) return;
-    const [, eps, bvps, ebitda, netDebt] = step, close = s.history.closes[i];
-    const v = key === "pe" ? (eps > 0 ? close / eps : null) : key === "pb" ? (bvps > 0 ? close / bvps : null)
+    const [, eps, bvps, ebitda, netDebt, sales] = step, close = s.history.closes[i];
+    const v = key === "price" ? close : key === "ps" ? (sales > 0 ? close / sales : null) : key === "pe" ? (eps > 0 ? close / eps : null) : key === "pb" ? (bvps > 0 ? close / bvps : null)
       : ebitda > 0 ? (close / s.parent_share + netDebt) / ebitda : null;
     labels.push(d);
     data.push(v > 0 && v <= cap ? v : null);
@@ -745,7 +798,7 @@ const bandLines = {
 function bandChart(s, key) {
   const { labels, data } = bandSeries(s, key), y = s.yardsticks[key];
   const lines = [["+2 SD", y.mean + 2 * y.sd], ["+1 SD", y.mean + y.sd], ["Mean", y.mean], ["\u22121 SD", y.mean - y.sd], ["\u22122 SD", y.mean - 2 * y.sd]].filter(([, v]) => v > 0);
-  const options = baseOptions((v) => times(v, 2), (v) => `${nf(v, 0, 1)}x`);
+  const options = baseOptions((v) => yardValue(key, v), (v) => (key === "price" ? nf(v, 0) : `${nf(v, 0, 1)}x`));
   options.layout = { padding: { right: 44 } };
   options.plugins.bandLines = { lines };
   options.plugins.tooltip.callbacks.title = (items) => `Week to ${date(items[0].label)}`;
@@ -781,7 +834,7 @@ function drawCharts(s, finance, dividendSeries, years, divLabels) {
     };
     document.querySelectorAll("[data-band]").forEach((b) => { b.onclick = () => show(b.dataset.band); });
     // Book value suits banks and property; earnings suit the rest.
-    const order = ["bank", "property"].includes(s.model) ? ["pb", "pe", "ev_ebitda"] : ["pe", "pb", "ev_ebitda"];
+    const order = ["bank", "property"].includes(s.model) ? ["pb", "pe", "ev_ebitda"] : s.anomaly?.aside?.pe ? ["pb", "ps", "pe"] : ["pe", "pb", "ev_ebitda", "ps", "price"];
     show(order.find((k) => s.yardsticks[k]));
   }
   s.manual.filter((m) => m.entries.length > 1).forEach((m) => state.charts.push(barChart(`m-${m.metric}`,

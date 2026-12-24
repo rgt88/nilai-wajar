@@ -332,3 +332,27 @@ footer summary { justify-content: flex-start; gap: 12px; }
 @media (max-width: 379px) {
   .stock-link .flake { display: none; }
 }
+
+/* Five multiples do not fit beside the heading on a phone: give the buttons their own row. */
+.band-head { flex-wrap: wrap; }
+.band-head .seg { display: flex; max-width: 100%; }
+@media (max-width: 640px) {
+  .band-head .seg { width: 100%; }
+  .band-head .seg button { flex: 1 1 auto; padding-inline: 6px; }
+}
+
+/* Two views: fundamentals and price */
+.map { max-width: 640px; margin: 16px auto 0; } .map-title { font-size: 15px; font-weight: 600; margin: 0; }
+.dots .low-zone { fill: #338ced; opacity: .13; }
+.dots a circle { stroke: var(--bg); stroke-width: 1; } .dots .name { fill: var(--text); font-size: 10.5px; pointer-events: none; }
+.k-score.high { background: #e76624; } .k-score.mid { background: #5f7a7b; }
+.o-two { display: flex; gap: 6px 22px; margin: 6px 0 3px; font-size: 14px; color: var(--muted); }
+.o-two b { font-size: 16px; } .o-two .low, .side .low { color: #7db8f7; } .o-two .high, .side .high { color: #f39566; }
+.trend { white-space: nowrap; font-size: 13px; color: var(--muted); } .trend i { font-style: normal; font-size: 10px; }
+.trend.improving i { color: #62cf8e; } .trend.weakening i { color: #f28b7d; }
+.sides { display: grid; gap: 14px; margin-top: 10px; } .odd-panel .side h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.biz { margin-top: 14px; } .biz .trend { font-size: 15px; color: var(--text); }
+@media (min-width: 900px) { .sides { grid-template-columns: 1fr 1fr; gap: 28px; } }
+.odd-grid { grid-template-columns: minmax(0, 1fr); } .odd-grid > * { min-width: 0; }
+.o-head > .trend { flex: none; overflow: visible; }
+@media (min-width: 900px) { .odd-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .map { max-width: 520px; } .map .dots { max-width: none; } }

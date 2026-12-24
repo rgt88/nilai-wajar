@@ -39,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manual_data as manual
+import signals
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -529,18 +530,24 @@ def detect_model(sector, industry):
 
 
 # Multiples above these are left out of the history: they come from near-zero profits.
-MULTIPLE_CAPS = {"pe": 100, "pb": 60, "ev_ebitda": 60}
+MULTIPLE_CAPS = {"pe": 100, "pb": 60, "ev_ebitda": 60, "ps": 100, "price": float("inf")}
 
 
 def multiple_history(m, raw):
     """
-    Weekly P/E, P/B and EV/EBITDA since the first annual report Yahoo has, with their median, mean
-    and standard deviation, and the share price each of those would imply today.
+    Weekly P/E, P/B, EV/EBITDA and price/sales since the first annual report Yahoo has, with their
+    median, mean and standard deviation, and the share price each of those would imply today.
+    "price" is the same for the share price alone, which knows nothing about the business.
+    Sales count only the part that belongs to shareholders (by share of equity), so buying half of
+    a company does not make the stock look twice as cheap.
 
     Every week uses the accounts investors could already read: a year's figures count from 90 days
     after the year end, and the latest quarter from 30 days after the quarter end.
     Returns (yardsticks, steps). The app rebuilds the weekly lines from the steps.
     """
+    def own_sales(revenue, equity, equity_total, shares):
+        return revenue * clamp(div(equity, pos(equity_total)) or 1, 0, 1) / shares if pos(revenue) else None
+
     def after(day, days):
         return (datetime.strptime(day[:10], "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
 
@@ -548,8 +555,10 @@ def multiple_history(m, raw):
     for y in m["years"]:
         sh = y["adj_shares"]
         steps.append([after(y["date"], 90), y["ni"] / sh, y["equity"] / sh,
-                      div(y.get("ebitda"), sh), (y["debt"] - y["cash"]) / sh])
-    now = [m["eps"], m["bvps"], div(m["ebitda"], m["shares"]), m["net_debt"] / m["shares"]]
+                      div(y.get("ebitda"), sh), (y["debt"] - y["cash"]) / sh,
+                      own_sales(y.get("revenue"), y["equity"], y["equity_total"], sh)])
+    sps = own_sales(m["revenue"], m["equity"], m["equity_total"], m["shares"])
+    now = [m["eps"], m["bvps"], div(m["ebitda"], m["shares"]), m["net_debt"] / m["shares"], sps]
     quarter = (raw.get("latest") or {}).get("date")
     if quarter and quarter > m["years"][-1]["date"]:
         steps.append([min(after(quarter, 30), m["price_date"])] + now)
@@ -557,36 +566,41 @@ def multiple_history(m, raw):
         steps[-1][1:] = now
 
     parent, bank = m["parent_share"], m["model"] == "bank"
-    lines = {"pe": [], "pb": [], "ev_ebitda": []}
+    lines = {"pe": [], "pb": [], "ev_ebitda": [], "ps": [], "price": []}
     for week, close in sorted(raw["weekly"].items()):
         step = next((x for x in reversed(steps) if x[0] <= week), None)
         if not step:
             continue
-        _, eps, bvps, ebitda, net_debt = step
+        _, eps, bvps, ebitda, net_debt, sales = step
+        lines["price"].append(close)
         lines["pe"].append(div(close, pos(eps)))
         lines["pb"].append(div(close, pos(bvps)))
         if not bank:
             lines["ev_ebitda"].append(div(close / parent + net_debt, pos(ebitda)))
+            lines["ps"].append(div(close, pos(sales)))
 
     price_for = {
         "pe": lambda x: x * m["eps"] if pos(m["eps"]) else None,
         "pb": lambda x: x * m["bvps"] if pos(m["bvps"]) else None,
         "ev_ebitda": lambda x: group_equity_per_share(m, x * m["ebitda"]) if pos(m["ebitda"]) else None,
+        "ps": lambda x: x * sps if pos(sps) else None,
+        "price": lambda x: x,
     }
+    today = {"pe": m["pe"], "pb": m["pb"], "ev_ebitda": m["ev_ebitda"], "ps": div(m["price"], pos(sps)), "price": m["price"]}
     out = {}
     for k, values in lines.items():
         good = [v for v in values if v is not None and 0 < v <= MULTIPLE_CAPS[k]]
         # Skip a yardstick with under a year of usable weeks, or with too many weeks left out.
-        if len(good) < max(52, 0.6 * len(values)):
+        if not values or len(good) < max(52, 0.6 * len(values)):
             continue
         mu, sd, mid = sum(good) / len(good), st.pstdev(good), st.median(good)
         points = {"median": mid, "mean": mu, "minus1": mu - sd, "plus1": mu + sd,
                   "minus2": mu - 2 * sd, "plus2": mu + 2 * sd}
         price = {name: (lambda p: p if p and p > 0 else None)(price_for[k](x) if x > 0 else None)
                  for name, x in points.items()}
-        out[k] = {"now": m.get(k), "median": mid, "mean": mu, "sd": sd, "weeks": len(good),
+        out[k] = {"now": today[k], "median": mid, "mean": mu, "sd": sd, "weeks": len(good),
                   "since": steps[0][0][:4], "price": price,
-                  "z": (m[k] - mu) / sd if m.get(k) and sd > 0 else None}
+                  "z": (today[k] - mu) / sd if today[k] and sd > 0 else None}
     return out, steps
 
 
@@ -699,7 +713,7 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
     parent_share = clamp(first(median(p_ni), div(equity, equity_total), 1.0), 0.4, 1.0)
 
     m.update(revenue=ttm.get("revenue"), net_income=ttm.get("ni"), ebitda=pos(ttm.get("ebitda")) or ttm.get("ebitda"),
-             fcf=ttm["fcf"], equity=equity, equity_total=equity_total, debt=debt, cash=cash,
+             fcf=ttm["fcf"], ocf_ttm=(raw.get("ttm") or {}).get("ocf") and ttm.get("ocf"), equity=equity, equity_total=equity_total, debt=debt, cash=cash,
              net_debt=debt - cash, assets=bal.get("assets"), parent_share=parent_share,
              current_ratio=div(bal.get("current_assets"), bal.get("current_liabilities")),
              associates=bal.get("associates") or 0.0,
@@ -1380,93 +1394,157 @@ ANOMALY_WEIGHTS = {
 }
 
 
+COLLAPSED = 0.5   # below this part of its usual level, profit no longer says what a stock is worth
+
+
+def usable_multiples(m):
+    """
+    The multiples that may judge this stock, with their weights, and the ones set aside.
+
+    When profit collapses, P/E shoots up although the share did not become expensive. So P/E is set
+    aside when profit is under half the median of the last three years, and EV/EBITDA likewise.
+    Price/sales takes over the weight of a multiple that is set aside or missing. The share price
+    alone never counts: it ignores whether the business grew.
+    """
+    weights, aside = dict(ANOMALY_WEIGHTS[m["model"]]), {}
+    for k, field, now in (("pe", "ni", m["net_income"]), ("ev_ebitda", "ebitda", m["ebitda"])):
+        usual = median([y.get(field) for y in m["years"][-3:]], 2)
+        if (m["yardsticks"].get(k) or {}).get("z") is not None and pos(usual) and now is not None and now < COLLAPSED * usual:
+            aside[k] = now / usual
+    z = {k: y["z"] for k, y in m["yardsticks"].items() if y["z"] is not None and k in weights and k not in aside}
+    spare = sum(w for k, w in weights.items() if k not in z)
+    sales = (m["yardsticks"].get("ps") or {}).get("z")
+    if spare > 1e-9 and sales is not None:
+        z["ps"], weights["ps"] = sales, spare
+    return z, weights, aside
+
+
 def anomaly_score(m):
     """Weighted distance from the stock's own average multiples, in standard deviations."""
     if is_blocked(m):
         return None
-    z = {k: clamp(y["z"], -4, 4) for k, y in m["yardsticks"].items() if y["z"] is not None}
-    w = {k: ANOMALY_WEIGHTS[m["model"]].get(k, 0) for k in z}
-    return sum(z[k] * w[k] for k in z) / sum(w.values()) if z and sum(w.values()) else None
+    z, w, _ = usable_multiples(m)
+    total = sum(w[k] for k in z)
+    return sum(clamp(z[k], -4, 4) * w[k] for k in z) / total if total else None
 
 
-def find_anomaly(m, raw, score, market, cfg):
+def business_trend(m):
     """
-    Is this stock priced far from its own habit? The whole market moves too, so a stock only counts
-    as "far below" when it is also clearly further down than the typical stock.
-        below  = 1.5 SD or more under its own average, and 0.6 SD further down than the market
-        above  = 1.5 SD or more over its own average
-        firm   = not above by itself, but at least 1 SD higher than the market
-        mixed  = its multiples point in opposite directions
+    Is the business itself getting better or worse? Each measure that is known counts once: up, down
+    or no clear change. Returns (label, worse, better, measured).
+    """
+    last, years = m["years"][-1], m["years"]
+    year, worse, better, measured = last["year"], [], [], 0
+    change = lambda now, then: now / then - 1 if now is not None and pos(then) else None
+
+    def judge(value, limit, down, up):
+        """value: relative change, or None when unknown."""
+        nonlocal measured
+        if value is None:
+            return
+        measured += 1
+        if value < -limit:
+            worse.append(down)
+        elif value > limit:
+            better.append(up)
+
+    def moved(name, value, limit):
+        if value is not None:
+            judge(value, limit, f"{name} over the last 12 months is {-value:.0%} below {year}",
+                  f"{name} over the last 12 months is {value:.0%} above {year}")
+
+    if (m["net_income"] or 0) <= 0:
+        measured += 1
+        worse.append("It made a loss over the last 12 months")
+    else:
+        moved("Profit", change(m["net_income"], last["ni"]), 0.10)
+    quarter = m["q_earnings_growth"]
+    if quarter is not None:
+        judge(quarter, 0.10, f"Yahoo shows the latest quarter's profit {-quarter:.0%} below a year earlier",
+              f"Yahoo shows the latest quarter's profit {quarter:.0%} above a year earlier")
+    past_roe = mean([y["roe"] for y in years[-3:]])
+    if m["roe"] is not None and pos(past_roe):
+        judge(m["roe"] / past_roe - 1, 0.15, f"ROE is {m['roe']:.1%}, down from a 3-year average of {past_roe:.1%}",
+              f"ROE is {m['roe']:.1%}, up from a 3-year average of {past_roe:.1%}")
+    if m["model"] == "bank":
+        npl = m["manual"].get("npl_pct") or []
+        if len(npl) > 1:
+            a, b = npl[-2]["value"], npl[-1]["value"]
+            judge(a - b, 0.25, f"Bad loans rose from {a}% to {b}%", f"Bad loans fell from {a}% to {b}%")
+    else:
+        moved("Revenue", change(m["revenue"], last.get("revenue")), 0.05)
+        moved("EBITDA", change(m["ebitda"], last.get("ebitda")), 0.10)
+        cash, profit = m["ocf_ttm"], m["net_income"]
+        # Developers book sales years after the cash arrives, so cash flow says little there.
+        if cash is not None and m["model"] != "property":
+            measured += 1
+            if cash < 0:
+                worse.append("Operations used cash over the last 12 months")
+            elif pos(profit) and cash < 0.6 * profit:
+                worse.append(f"Operations brought in only {cash / profit:.0%} of the reported profit in cash")
+            elif pos(profit) and cash >= profit:
+                better.append("Operations brought in at least as much cash as the reported profit")
+        if pos(m["ebitda"]) and pos(last.get("ebitda")):
+            a, b = (last["debt"] - last["cash"]) / last["ebitda"], m["net_debt"] / m["ebitda"]
+            if max(a, b) > 0:
+                judge(a - b, 0.5, f"Net debt rose from {a:.1f} to {b:.1f} times EBITDA" if a > 0 else f"Net debt is now {b:.1f} times EBITDA, from net cash",
+                      f"Net debt fell from {a:.1f} to {b:.1f} times EBITDA" if b > 0 else "It now has more cash than debt")
+            else:
+                measured += 1
+                better.append("It has more cash than debt")
+    balance = (len(better) - len(worse)) / measured if measured >= 3 else None
+    label = None if balance is None else "Improving" if balance >= 1 / 3 else "Weakening" if balance <= -1 / 3 else "Mixed" if better and worse else "Steady"
+    return label, worse, better, measured
+
+
+def find_anomaly(m, raw, score, market, price, price_market, cfg):
+    """
+    Two separate questions: is the stock priced far from its habit for what it earns, owns and sells
+    (fundamentals), and is the share price itself far from its own past (price)? signals.group has the
+    limits. "mixed" means that the multiples point in opposite directions.
     """
     if score is None or market is None:
         return None
-    z = {k: y["z"] for k, y in m["yardsticks"].items() if y["z"] is not None}
-    gap = score - market
+    z, _, aside = usable_multiples(m)
+    kind = signals.group(score, market)
     if max(z.values()) >= 1 and min(z.values()) <= -0.3:
         kind = "mixed"
-    elif score <= -1.5 and gap <= -0.6:
-        kind = "below"
-    elif score >= 1.5:
-        kind = "above"
-    elif gap >= 1:
-        kind = "firm"
-    else:
-        kind = "usual"
+    price_kind = signals.group(price["score"], price_market) if price else None
 
     closes = [c for _, c in sorted(raw["weekly"].items())]
-    price_1y = closes[-1] / closes[-53] - 1 if len(closes) > 53 else None
-    last, years = m["years"][-1], m["years"]
-    profit = m["net_income"] / last["ni"] - 1 if m["net_income"] is not None and last["ni"] > 0 else None
-    past_roe = mean([y["roe"] for y in years[-3:]])
-    roe_shift = m["roe"] / past_roe - 1 if m["roe"] is not None and past_roe and past_roe > 0 else None
-    quarter = m["q_earnings_growth"]
-
-    # What in the accounts could justify a lower, or a higher, price than usual?
-    worse, better = [], []
-    if (m["net_income"] or 0) <= 0:
-        worse.append("It made a loss over the last 12 months")
-    elif profit is not None and profit < -0.10:
-        worse.append(f"Profit over the last 12 months is {-profit:.0%} below {last['year']}")
-    elif profit is not None and profit > 0.10:
-        better.append(f"Profit over the last 12 months is {profit:.0%} above {last['year']}")
-    if quarter is not None and quarter < -0.10:
-        worse.append(f"Yahoo shows the latest quarter's profit {-quarter:.0%} below a year earlier")
-    elif quarter is not None and quarter > 0.10:
-        better.append(f"Yahoo shows the latest quarter's profit {quarter:.0%} above a year earlier")
-    if roe_shift is not None and roe_shift < -0.15:
-        worse.append(f"ROE is {m['roe']:.1%}, down from a 3-year average of {past_roe:.1%}")
-    elif roe_shift is not None and roe_shift > 0.15:
-        better.append(f"ROE is {m['roe']:.1%}, up from a 3-year average of {past_roe:.1%}")
+    trend, worse, better, measured = business_trend(m)
+    counts = {"up": len(better), "down": len(worse), "of": measured}
+    years = m["years"]
+    # Points that matter for the price but say nothing about the direction of the business.
     dilution = m["shares"] / years[0]["adj_shares"] - 1
     if dilution > 0.10:
         worse.append(f"The number of shares has grown {dilution:.0%} since {years[0]['year']}")
-    if m["model"] != "bank":
-        if m["interest_cover"] is not None and m["interest_cover"] < 2 and m["net_debt"] > 0:
-            worse.append(f"Operating profit covers interest only {m['interest_cover']:.1f} times")
-    else:
-        npl = m["manual"].get("npl_pct") or []
-        if len(npl) > 1 and npl[-1]["value"] > npl[-2]["value"] + 0.25:
-            worse.append(f"Bad loans rose from {npl[-2]['value']}% to {npl[-1]['value']}%")
+    if m["model"] != "bank" and m["interest_cover"] is not None and m["interest_cover"] < 2 and m["net_debt"] > 0:
+        worse.append(f"Operating profit covers interest only {m['interest_cover']:.1f} times")
+    usual = median([y["ni"] for y in years[-3:]], 2)
+    if pos(usual) and pos(m["net_income"]) and m["net_income"] >= 2 * usual:
+        worse.append(f"Profit is {m['net_income'] / usual:.1f} times its usual level. If that does not last, the low P/E is misleading")
     moves = [b / a - 1 for a, b in zip(closes[-53:], closes[-52:])]
     if moves and min(moves) < -0.35:
         worse.append(f"The price fell {-min(moves):.0%} in one week. Check for a split or rights issue")
 
-    causes = better if kind in ("above", "firm") else worse
+    low = "below" in (kind, price_kind)
+    causes = worse if low or kind not in ("above", "firm") else better
     # Reasons outside the accounts come from tickers.json: the IDX list of concentrated ownership (HSC)
     # and news somebody has read. Without a news check the app must not claim that there is no reason.
     news, hsc = cfg.get("news") or {}, cfg.get("hsc")
-    if kind == "mixed":
-        verdict = "Multiples disagree"
-    elif news.get("kind") == "reason" or hsc:
-        verdict = "Possible reason in the news" if news.get("kind") == "reason" else "Possible reason: few shares trade (HSC)"
+    if news.get("kind") == "reason":
+        verdict = "Possible reason in the news"
+    elif hsc:
+        verdict = "Possible reason: few shares trade (HSC)"
     elif causes:
         verdict = "One reason in the accounts" if len(causes) == 1 else "Several reasons in the accounts"
     else:
         verdict = "No reason found, news checked" if news else "Accounts look fine, news not checked"
-    return {"score": score, "gap": gap, "kind": kind, "extreme": abs(score) >= 2, "z": z,
-            "price_1y": price_1y, "profit_change": profit, "profit_year": last["year"],
-            "worse": worse, "better": better, "verdict": verdict,
-            "open": not causes and not hsc and news.get("kind") != "reason" and kind != "mixed"}
+    return {"score": score, "kind": kind, "extreme": abs(score) >= 2, "z": z, "aside": aside,
+            "price": {**price, "kind": price_kind} if price else None,
+            "business": trend, "counts": counts, "worse": worse, "better": better, "verdict": verdict,
+            "open": not causes and not hsc and news.get("kind") != "reason"}
 
 
 def dividend_outlook(m):
@@ -1507,7 +1585,7 @@ def market_position(all_metrics, me):
 def update_history(out, today):
     """
     Keep one row per stock per trading day: [date, price, fair value, stars, snowflake
-    score, anomaly score, anomaly group].
+    score, fundamentals score, fundamentals group, price score, price group].
     Rows are only added or, for the same day, replaced. Past days are never rewritten, so the
     file records what the app really said at the time. Old prices and unverified days are skipped.
     """
@@ -1518,7 +1596,7 @@ def update_history(out, today):
             rows = history.setdefault(s["code"], [])
             odd = s.get("anomaly") or {}
             row = [s["price_date"], s["price"], fair, s["valuation"]["stars"], s["snowflake"]["total"],
-                   odd.get("score"), odd.get("kind")]
+                   odd.get("score"), odd.get("kind"), (odd.get("price") or {}).get("score"), (odd.get("price") or {}).get("kind")]
             if rows and rows[-1][0] == row[0]:
                 rows[-1] = row
             elif not rows or rows[-1][0] < row[0]:
@@ -1602,6 +1680,12 @@ def build_outputs(stocks, cache, usd_idr, A, accepted):
     peers = {m["ticker"]: peer_stats(metrics, m) for m in metrics}
     scores = {m["ticker"]: anomaly_score(m) for m in metrics}
     market = median(scores.values(), 10)
+    prices = {}
+    for m in metrics:
+        if scores[m["ticker"]] is not None:
+            closes = [c for _, c in sorted(cache[m["ticker"]]["weekly"].items())]
+            prices[m["ticker"]] = signals.price_view(closes, (m["yardsticks"].get("price") or {}).get("z"))
+    price_market = median([p["score"] for p in prices.values() if p], 10)
     out = []
     for m in metrics:
         t = m["ticker"]
@@ -1609,7 +1693,7 @@ def build_outputs(stocks, cache, usd_idr, A, accepted):
             stock = export_stock(m, cache[t], A, peers[t], leaders[t], market_pe)
             cfg = next(c for c in stocks if c["ticker"] == t)
             stock["news"], stock["hsc"] = cfg.get("news"), cfg.get("hsc")
-            stock["anomaly"] = localise(find_anomaly(m, cache[t], scores[t], market, cfg))
+            stock["anomaly"] = localise(find_anomaly(m, cache[t], scores[t], market, prices.get(t), price_market, cfg))
             out.append(stock)
         except Exception as e:
             failed[t] = f"scoring failed: {e}"
@@ -1711,6 +1795,11 @@ def main():
     write_json(CACHE_FILE, {"usd_idr": usd_idr, "manual": entries, "stocks": cache})
     write_json(DATA / "stocks.json", {"stocks": out})
     previous = read_json(DATA / "meta.json", {})
+    try:
+        record = signals.track_record(out, cache, ANOMALY_WEIGHTS, MULTIPLE_CAPS, COLLAPSED)
+    except Exception as e:      # a nice-to-have must never stop the data update
+        log(f"WARNING: track record not updated: {e!r}")
+        record = previous.get("track_record")
     # Recomputing from cache is not a data update, so "auto" without downloads keeps the old time.
     updated = now.isoformat(timespec="seconds") if fetched_ok or not previous else previous["last_updated"]
     write_json(DATA / "meta.json", {
@@ -1727,6 +1816,8 @@ def main():
                    "due": sorted({s["code"] for s in out for x in s["manual"] if not x["fresh"]})},
         "withheld": [s["code"] for s in out if s["withheld"]],
         "market_score": median([s["anomaly"]["score"] for s in out if s["anomaly"]], 10),
+        "market_price_score": median([s["anomaly"]["price"]["score"] for s in out if s["anomaly"] and s["anomaly"]["price"]], 10),
+        "track_record": record,
     })
     log(f"Done: {len(out)} stocks written, {len(download_errors) + len(build_errors)} with errors")
 
