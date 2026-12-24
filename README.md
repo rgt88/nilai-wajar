@@ -3,6 +3,10 @@
 A personal research app for Indonesian stocks: fair value, snowflake scores and quality ratings.
 It runs free on GitHub Pages and updates itself with GitHub Actions.
 
+**Created by Vito Muhammad**
+
+Live app: https://rgt88.github.io/nilai-wajar/
+
 ## Set it up (works from a phone browser)
 
 Use github.com in your browser, not the GitHub app, because the app cannot do every step.
@@ -141,6 +145,38 @@ Also in `tickers.json`. These move every fair value, so review them about once a
 The spread and premium come from the Baa2 rating row of Damodaran's January 2026 table. Check them against
 Indonesia's own row and current rating. The other settings and their
 meaning are at the top of `scripts/fetch_data.py`; add any of them to the `assumptions` block to override it.
+
+## Arti setiap kolom (tab All stocks)
+
+Di aplikasi, ketuk judul kolom untuk mengurutkan dan melihat artinya. Daftar lengkapnya ada di bawah tabel, di "Arti setiap kolom".
+
+| Kolom | Artinya |
+|---|---|
+| **Stock** | Kode dan nama perusahaan. Gambar bunganya merangkum lima nilai Snowflake. |
+| **Price** | Harga penutupan terakhir, dengan perubahan dari hari sebelumnya. |
+| **% to fair value** | Jarak harga ke nilai wajar. +50% berarti nilai wajarnya 50% di atas harga; minus berarti harga sudah di atasnya. Bintang 5 paling murah, 1 paling mahal. |
+| **Fair value** | Perkiraan nilai wajar per saham dari beberapa metode. "Rough estimate" berarti perkiraannya kasar. |
+| **% to median P/E** | Perubahan harga kalau P/E kembali ke mediannya sejak 2023. Menyesatkan saat laba sedang anjlok atau melonjak. |
+| **% to median P/B** | Perubahan harga kalau P/B kembali ke mediannya sejak 2023. |
+| **% to median EV/EBITDA** | Perubahan harga kalau EV/EBITDA kembali ke mediannya sejak 2023. Tidak berlaku untuk bank. |
+| **% to median P/S** | Perubahan harga kalau rasio harga terhadap pendapatan kembali ke mediannya sejak 2023. Tidak berlaku untuk bank. |
+| **Price vs past** | Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi. |
+| **Fundamentals vs past** | Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya. |
+| **Business** | Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah. |
+| **Snowflake** | Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen. |
+| **Moat** | Keunggulan bersaing: No tidak terlihat, Narrow ada, Wide kuat. |
+| **Uncertainty** | Seberapa tidak pasti nilai wajarnya, dari Low sampai Very High. Makin tinggi, makin hati-hati. |
+| **Yield** | Dividen setahun dibagi harga saham. |
+| **P/E** | Harga dibagi laba per saham 12 bulan terakhir. |
+| **P/B** | Harga dibagi nilai buku (modal bersih) per saham. |
+| **ROE** | Laba setahun dibanding modal pemegang saham. |
+| **Market cap** | Nilai seluruh saham perusahaan di bursa. |
+
+**Cara membaca SD (standar deviasi):** 0 berarti sama dengan biasanya. Sekitar ±1 masih wajar, dan ±2 ke atas jarang terjadi.
+Minus berarti di bawah kebiasaan, plus berarti di atas. Tanda "–" berarti datanya tidak ada atau tidak bisa dihitung.
+
+**Hati-hati saat laba anjlok.** "% to median P/E" bisa sangat minus walau sahamnya tidak mahal. Untuk saham seperti itu,
+lihat P/B dan P/S.
 
 ## How the numbers are made
 

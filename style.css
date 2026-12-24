@@ -356,3 +356,10 @@ footer summary { justify-content: flex-start; gap: 12px; }
 .odd-grid { grid-template-columns: minmax(0, 1fr); } .odd-grid > * { min-width: 0; }
 .o-head > .trend { flex: none; overflow: visible; }
 @media (min-width: 900px) { .odd-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .map { max-width: 520px; } .map .dots { max-width: none; } }
+
+/* Column meanings and credit */
+.col-help { margin: 0 0 8px; } .col-help b { color: var(--text); }
+.col-list { margin-top: 10px; } .col-list dl { display: grid; gap: 10px; padding: 4px 0 12px; }
+.col-list dt { font-weight: 600; } .col-list dd { margin: 2px 0 0; color: var(--muted); font-size: 14px; max-width: 70ch; }
+.credit { color: var(--text); font-weight: 550; }
+@media (min-width: 900px) { .col-list dl { grid-template-columns: 1fr 1fr; gap: 12px 32px; } }

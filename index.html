@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Nilai Wajar: Indonesian stock research</title>
   <meta name="description" content="Fair value, snowflake scores and quality ratings for Indonesian stocks.">
+  <meta name="author" content="Vito Muhammad">
   <meta name="theme-color" content="#0f1e21">
   <meta name="color-scheme" content="dark">
   <!-- Home screen icon and full-screen launch -->
@@ -81,12 +82,14 @@
         <button id="f-clear" type="button">Clear filters</button>
       </div>
       <p id="count" class="count" aria-live="polite"></p>
+      <p id="col-help" class="hint col-help" lang="id" aria-live="polite"></p>
       <div class="table-wrap" tabindex="0" role="region" aria-label="Screener table, scrolls sideways">
         <table id="table">
           <thead><tr id="thead"></tr></thead>
           <tbody id="tbody"></tbody>
         </table>
       </div>
+      <details id="col-list" class="as-table col-list" lang="id"><summary>Arti setiap kolom</summary><dl></dl></details>
     </section>
 
     <!-- One stock -->
@@ -99,6 +102,7 @@
        investment advice, and it is not affiliated with Simply Wall St or Morningstar.</p>
     <details id="manual-log"><summary>Manual figures</summary><div></div></details>
     <details id="assumptions"><summary>Assumptions behind the fair values</summary><dl></dl></details>
+    <p class="credit">Created by Vito Muhammad</p>
   </footer>
 
   <!-- App mark: a five-point snowflake -->

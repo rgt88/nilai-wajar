@@ -52,7 +52,7 @@ const moveClass = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const RISK = ["Low", "Medium", "High", "Very High"];
 const state = {
   meta: null, stocks: [], tab: "all", query: "", sort: { key: "upside", dir: -1 },
-  watch: new Set(), charts: [], listScroll: 0, list: "#/", oddModel: "", oddTrend: "", oddClean: false,
+  watch: new Set(), helpFor: "", charts: [], listScroll: 0, list: "#/", oddModel: "", oddTrend: "", oddClean: false,
 };
 
 // Storage can be blocked (private mode), so every access is guarded.
@@ -212,12 +212,35 @@ function visibleStocks() {
   });
 }
 
+/** What each column means, in Indonesian. The README has the same list. */
+const COLUMN_HELP = {
+  "code": "Kode dan nama perusahaan. Gambar bunganya merangkum lima nilai Snowflake.",
+  "price": "Harga penutupan terakhir, dengan perubahan dari hari sebelumnya.",
+  "upside": "Jarak harga ke nilai wajar. +50% berarti nilai wajarnya 50% di atas harga; minus berarti harga sudah di atasnya. Bintang 5 paling murah, 1 paling mahal.",
+  "fair": "Perkiraan nilai wajar per saham dari beberapa metode. \"Rough estimate\" berarti perkiraannya kasar.",
+  "to-pe": "Perubahan harga kalau P/E kembali ke mediannya sejak 2023. Menyesatkan saat laba sedang anjlok atau melonjak.",
+  "to-pb": "Perubahan harga kalau P/B kembali ke mediannya sejak 2023.",
+  "to-ev_ebitda": "Perubahan harga kalau EV/EBITDA kembali ke mediannya sejak 2023. Tidak berlaku untuk bank.",
+  "to-ps": "Perubahan harga kalau rasio harga terhadap pendapatan kembali ke mediannya sejak 2023. Tidak berlaku untuk bank.",
+  "pz": "Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi.",
+  "z": "Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya.",
+  "biz": "Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah.",
+  "score": "Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen.",
+  "moat": "Keunggulan bersaing: No tidak terlihat, Narrow ada, Wide kuat.",
+  "risk": "Seberapa tidak pasti nilai wajarnya, dari Low sampai Very High. Makin tinggi, makin hati-hati.",
+  "yield": "Dividen setahun dibagi harga saham.",
+  "pe": "Harga dibagi laba per saham 12 bulan terakhir.",
+  "pb": "Harga dibagi nilai buku (modal bersih) per saham.",
+  "roe": "Laba setahun dibanding modal pemegang saham.",
+  "cap": "Nilai seluruh saham perusahaan di bursa.",
+};
+
 function renderScreener() {
   renderTabs();
   $("#thead").innerHTML = COLUMNS.map((c) => {
     const on = state.sort.key === c.key;
     return `<th scope="col" aria-sort="${on ? (state.sort.dir > 0 ? "ascending" : "descending") : "none"}">
-      <button type="button" data-sort="${c.key}">${c.label}<i aria-hidden="true">${on ? (state.sort.dir > 0 ? "↑" : "↓") : ""}</i></button></th>`;
+      <button type="button" data-sort="${c.key}" title="${esc(COLUMN_HELP[c.key] || "")}">${c.label}<i aria-hidden="true">${on ? (state.sort.dir > 0 ? "↑" : "↓") : ""}</i></button></th>`;
   }).join("");
 
   const rows = visibleStocks();
@@ -229,7 +252,10 @@ function renderScreener() {
     : state.tab === "watch" && !state.watch.size
       ? "Your watchlist is empty. Open a stock and tap Watch to add it."
       : "No stocks match. Clear a filter or change the search.";
-  $(".table-wrap").hidden = !rows.length;
+  $(".table-wrap").hidden = $("#col-help").hidden = !rows.length;
+  const shown = state.helpFor && COLUMNS.find((c) => c.key === state.helpFor);
+  $("#col-help").innerHTML = shown ? `<b>${shown.label}:</b> ${esc(COLUMN_HELP[shown.key])}` : "Ketuk judul kolom untuk mengurutkan dan melihat artinya.";
+  $("#col-list dl").innerHTML = COLUMNS.map((c) => `<div><dt>${c.label}</dt><dd>${esc(COLUMN_HELP[c.key] || "")}</dd></div>`).join("");
 
   const active = document.querySelectorAll("#filters select");
   const n = [...active].filter((s) => s.value).length;
@@ -901,6 +927,7 @@ function start() {
     const b = e.target.closest("[data-sort]");
     if (!b) return;
     const col = COLUMNS.find((c) => c.key === b.dataset.sort);
+    state.helpFor = col.key;
     state.sort = state.sort.key === col.key ? { key: col.key, dir: -state.sort.dir } : { key: col.key, dir: col.text || col.low ? 1 : -1 };
     renderScreener();
     $(`[data-sort="${col.key}"]`).focus();
