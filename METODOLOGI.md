@@ -73,8 +73,7 @@ penyusutan, bunga, pajak, atau investasi. Tabel **Dari EBITDA ke laba bersih** m
 
 ## Contoh: EMTK sejak laporan 2022
 
-Harga per 23 Desember 2026. Faktor M di aplikasi bisa sedikit berbeda dari contoh ini, karena contoh memakai kurs dolar
-perkiraan dan M dihitung ulang setiap pembaruan.
+Harga per 23 Desember 2026. M dihitung ulang setiap pembaruan, jadi angka di aplikasi bisa bergeser sedikit dari contoh ini.
 
 | Per saham | 2022 | Sekarang | Tumbuh | Bobot |
 |---|---|---|---|---|
@@ -84,11 +83,11 @@ perkiraan dan M dihitung ulang setiap pembaruan.
 
 1. G = 1,750^0,417 × 1,819^0,583 = **1,790**
 2. P_teoretis = Rp 790 × 1,790 = **Rp 1.414**
-3. M^beta = 0,608^1,226 = **0,543**
-4. P_diharapkan = Rp 1.414 × 0,543 = **Rp 768**
-5. Selisih = 234 / 768 − 1 = **−69,5%**
+3. M^beta = 0,606^1,226 = **0,542**
+4. P_diharapkan = Rp 1.414 × 0,542 = **Rp 766**
+5. Selisih = 234 / 766 − 1 = **−69,4%**
 6. Gerak wajar = 55,5% × √3,73 = **1,073**
-7. z = ln(234 / 768) / 1,073 = **−1,11**
+7. z = ln(234 / 766) / 1,073 = **−1,11**
 
 Artinya: pendapatan dan EBITDA operasi per saham naik, tetapi harga turun lebih dalam daripada yang bisa dijelaskan pasar.
 Skornya baru sedikit melewati batas, jadi divergensinya ada tetapi tidak kuat. Kalau dibandingkan sejak laporan 2023, z-nya
@@ -115,7 +114,9 @@ hasilnya apa adanya. Gunakan untuk memilih saham yang perlu diteliti, bukan seba
 
 ## Sumber data dan batasannya
 
-- **Harga:** Yahoo Finance, sampai 10 tahun. Sudah disesuaikan dengan stock split. Versi termasuk dividen hanya untuk grafik.
+- **Harga:** Yahoo Finance, sampai 10 tahun. Sudah disesuaikan dengan stock split. Harga yang jelas salah dibuang: satu minggu
+  yang salah skala, dan semua harga sebelum lompatan yang tidak mungkin terjadi menurut batas auto reject BEI (misalnya BNBR
+  sebelum Februari 2023). Versi termasuk dividen hanya untuk grafik.
 - **Kinerja 2022 ke atas:** Yahoo Finance. Setiap tahun baru disimpan, jadi riwayatnya bertambah sendiri.
 - **Kinerja 2020 dan 2021:** dataset publik di Kaggle, untuk 118 saham. Bukan sumber resmi. Sebuah deret hanya dipakai kalau
   angka 2022-nya cocok dengan Yahoo. Pada 27 Desember 2026, 21 angka dicek ke laporan perusahaan dan semuanya cocok dalam 1,2%.

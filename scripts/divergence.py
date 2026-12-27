@@ -71,9 +71,30 @@ def put_price(long, friday, price):
             long[k][i] = price
 
 
+def clean(long):
+    """
+    Remove Yahoo's price errors from the long history.
+      - One week on a wrong scale (over 3x away from both neighbours, which agree with each other).
+      - Everything before a jump that cannot be a trade: under 0.1x or over 5x in one week. IDX's daily
+        limits do not allow that, so an old share split or merger was never applied to the older prices.
+    """
+    if not long:
+        return long
+    out = {k: list(long[k]) for k in ("close", "adj")}
+    c = out["close"]
+    known = [i for i, v in enumerate(c) if v]
+    for a, i, b in zip(known, known[1:], known[2:]):
+        if c[a] and max(c[i] / c[a], c[a] / c[i]) > 3 and max(c[i] / c[b], c[b] / c[i]) > 3 and 0.5 < c[b] / c[a] < 2:
+            c[i] = out["adj"][i] = None
+    known = [i for i, v in enumerate(c) if v]
+    cut = max((b for a, b in zip(known, known[1:]) if not 0.1 <= c[b] / c[a] <= 5), default=0)
+    start = (day(long["start"]) + timedelta(days=7 * cut)).isoformat()
+    return {"start": start, "close": c[cut:], "adj": out["adj"][cut:]}
+
+
 def closes(raw):
     """[(friday, close)] from the 10-year list, or from the 5-year one when that is all there is."""
-    long = raw.get("long")
+    long = clean(raw.get("long"))
     if long:
         d0 = day(long["start"])
         return [((d0 + timedelta(days=7 * i)).isoformat(), c) for i, c in enumerate(long["close"]) if c]
@@ -346,7 +367,7 @@ def table(found, market):
 def for_app(d, sources):
     """The file for one stock page: 10 years of prices and results, and every step of the formula."""
     raw, p = d["_raw"], d["_prices"]
-    long = raw.get("long")
+    long = clean(raw.get("long"))
     used = {r["source"] for r in d["rows"]} - {"Yahoo"}
     return {"prices": long or {"start": p[0][0], "close": [c for _, c in p], "adj": None, "dates": [x for x, _ in p]},
             "rows": d["rows"], "now": d["now"], "bank": d["bank"], "usd": d["usd"], "bridge": d["bridge"], "breaks": d["breaks"],
