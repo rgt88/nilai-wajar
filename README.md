@@ -163,6 +163,7 @@ Di aplikasi, ketuk judul kolom untuk mengurutkan dan melihat artinya. Daftar len
 | **Price vs past** | Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi. |
 | **Fundamentals vs past** | Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya. |
 | **Price vs results** | Skor z divergensi, sejak laporan sekitar 3 tahun lalu. Minus berarti harga tertinggal dari kinerja, plus berarti mendahului. Di antara -1 dan +1 masih gerak wajar. |
+| **Uji kas** | Apakah laba didukung uang tunai: penerimaan pelanggan, kas operasi, dividen, pajak, bunga, piutang, dan aset yang sulit dicek. Kurang berarti laba jauh di atas kasnya, bukan bukti manipulasi. Tidak berlaku untuk bank. |
 | **Business** | Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah. |
 | **Snowflake** | Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen. |
 | **Moat** | Keunggulan bersaing: No tidak terlihat, Narrow ada, Wide kuat. |
@@ -242,6 +243,11 @@ company makes a loss. Rough estimates are listed last and can be hidden with a f
 **Stars.** The bands are 0.75 / 0.90 / 1.10 / 1.25 at medium uncertainty. They are narrower at low
 uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every
 stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
+
+**Uji kas (is the profit backed by cash?).** Seven checks per company, over all full years Yahoo has: cash received from customers
+against revenue, operating cash against profit, dividends against free cash flow, tax paid against pre-tax profit, interest earned on
+cash, days of receivables and stock, and book value without goodwill, intangibles, other receivables and deferred tax. The limits are in
+`scripts/cash_test.py`. A warning is a question to ask, not proof of manipulation. It does not apply to banks and insurers.
 
 **Band valuasi.** Each stock page charts P/E, P/B, EV/EBITDA, P/S and price over 3, 5 or 10 years, with the mean and 1 and 2 standard
 deviations of the range on screen, and the share price that each line implies. It uses the yearly reports that were public at the

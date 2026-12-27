@@ -404,7 +404,7 @@ def for_app(d, sources):
     used = {r["source"] for r in d["rows"]} - {"Yahoo"}
     return {"prices": long or {"start": p[0][0], "close": [c for _, c in p], "adj": None, "dates": [x for x, _ in p]},
             "rows": d["rows"], "now": d["now"], "bank": d["bank"], "usd": d["usd"], "bridge": d["bridge"], "breaks": d["breaks"],
-            "steps": d["_steps"], "starts": d["starts"], "default": default_start(d), "sources": {k: sources[k] for k in used if k in sources}}
+            "steps": d["_steps"], "cash": d.get("cash"), "starts": d["starts"], "default": default_start(d), "sources": {k: sources[k] for k in used if k in sources}}
 
 
 # ---------------------------------------------------------------- did it work before?

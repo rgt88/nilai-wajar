@@ -404,3 +404,10 @@ td small { display: block; }
 .band-table .strong th, .band-table .strong td { font-weight: 700; }
 @media (min-width: 700px) { .band-panel > .seg { display: inline-flex; margin-right: 10px; } }
 @media (max-width: 380px) { .band-table th, .band-table td { font-size: 14px; } }
+
+/* Cash test */
+.cash-q { display: grid; grid-template-columns: 24px 1fr; gap: 8px; text-align: left; } .cash-q i { font-style: normal; font-weight: 700; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; background: var(--raised); }
+.cash-q b { display: block; font-weight: 600; } .cash-q small { display: block; margin-top: 2px; font-size: 14px; }
+.cash-q.yes i { background: var(--good-bg); color: var(--up); } .cash-q.maybe i { background: var(--fair-bg); color: var(--brass); } .cash-q.no i { background: var(--bad-bg); color: var(--down); }
+.cash-rows { margin: 12px 0; }
+.cash-rows summary { padding: 10px 0; }

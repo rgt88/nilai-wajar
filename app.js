@@ -174,6 +174,7 @@ const COLUMNS = [
   { key: "pz", label: "Price vs past", get: (s) => s.anomaly?.price?.score, low: true, cell: (s) => sdText(s.anomaly?.price?.score) },
   { key: "z", label: "Fundamentals vs past", get: (s) => s.anomaly?.score, low: true, cell: (s) => sdText(s.anomaly?.score) },
   { key: "dv", label: "Price vs results", get: (s) => s.divergence?.z, low: true, cell: (s) => (s.divergence ? `<span class="${s.divergence.signal === "behind" ? "low" : s.divergence.signal === "ahead" ? "high" : ""}">${n2(s.divergence.z, 1)}</span><small>since ${s.divergence.from}</small>` : DASH) },
+  { key: "cash", label: "Uji kas", get: (s) => (s.cash && s.cash.label !== "unknown" ? { backed: 200, look: 100, off: 0 }[s.cash.label] + s.cash.ok / s.cash.of : null), cell: (s) => (s.cash ? `<span class="${{ backed: "up", off: "down" }[s.cash.label] || ""}">${{ backed: "Didukung", look: "Perlu cek", off: "Kurang", unknown: DASH }[s.cash.label]}</span><small>${s.cash.ok} dari ${s.cash.of} cocok</small>` : DASH) },
   { key: "biz", label: "Business", get: (s) => ({ Improving: 3, Steady: 2, Mixed: 1, Weakening: 0 })[s.anomaly?.business], cell: (s) => s.anomaly?.business || DASH },
   { key: "score", label: "Snowflake", get: (s) => (s.withheld ? null : s.snowflake.total), cell: (s) => (s.withheld ? DASH : `${s.snowflake.total}/30`) },
   { key: "moat", label: "Moat", get: (s) => (s.withheld ? null : s.moat.score), cell: (s) => (s.withheld ? DASH : s.moat.rating.replace(" Moat", "")) },
@@ -228,6 +229,7 @@ const COLUMN_HELP = {
   "pz": "Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi.",
   "z": "Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya.",
   "dv": "Skor z divergensi, sejak laporan sekitar 3 tahun lalu. Minus berarti harga tertinggal dari kinerja, plus berarti mendahului. Di antara -1 dan +1 masih gerak wajar.",
+  "cash": "Apakah laba didukung uang tunai: penerimaan pelanggan, kas operasi, dividen, pajak, bunga, piutang, dan aset yang sulit dicek. Kurang berarti laba jauh di atas kasnya, bukan bukti manipulasi. Tidak berlaku untuk bank.",
   "biz": "Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah.",
   "score": "Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen.",
   "moat": "Keunggulan bersaing: No tidak terlihat, Narrow ada, Wide kuat.",
@@ -655,7 +657,7 @@ function renderDetail(s) {
 
     <div class="grid-2">
       ${s.withheld ? "" : oddPanel(s)}
-      ${s.withheld ? "" : `<section class="panel wide dv" id="dv" lang="id"><h2>Harga lawan kinerja</h2><p class="hint">Memuat data jangka panjang.</p></section><section class="panel wide dv band-panel" id="band" lang="id"><h2>Band valuasi</h2><p class="hint">Memuat data jangka panjang.</p></section>`}
+      ${s.withheld ? "" : `<section class="panel wide dv" id="dv" lang="id"><h2>Harga lawan kinerja</h2><p class="hint">Memuat data jangka panjang.</p></section><section class="panel wide dv band-panel" id="band" lang="id"><h2>Band valuasi</h2><p class="hint">Memuat data jangka panjang.</p></section><section class="panel wide dv" id="cash" lang="id"><h2>Uji kas</h2><p class="hint">Memuat data jangka panjang.</p></section>`}
       <section class="panel fair">
         <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
         ${gauge(s)}${verdict(s)}
@@ -1172,6 +1174,7 @@ async function divergencePanel(s) {
   if (!el) return;
   let d;
   try { [d] = await Promise.all([longFile(s.code), longFile("all")]); } catch {
+    if ($("#dv") === el) $("#cash").innerHTML = `<h2>Uji kas</h2><p class="hint">Datanya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`;
     if ($("#dv") === el) $("#band").innerHTML = `<h2>Band valuasi</h2><p class="hint">Datanya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`;
     if ($("#dv") === el) el.innerHTML = `<h2>Harga lawan kinerja</h2><p class="hint">Data jangka panjangnya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`;
     return;
@@ -1207,6 +1210,7 @@ async function divergencePanel(s) {
   const years = (all) => { $("#dv-years").innerHTML = yearTable(d, all); if ($("#dv-all-years")) $("#dv-all-years").onclick = () => years(true); };
   years(false);
   if (d.steps) bandPanel(s, d);
+  cashPanel(s, d.cash);
   draw();
   renderVerdict(d, view);
 }
@@ -1241,6 +1245,52 @@ async function renderDivergence() {
   $("#dv-year").onchange = (e) => { state.dvYear = e.target.value; renderDivergence(); };
   $("#dv-all").onclick = () => saveCSV(`divergensi-sejak-${y}.csv`, [["Kode", "Tanggal awal", "Harga awal", "Lama (tahun)", "G gabungan", "Harga teoretis", "Harga sekarang", "Rasio (sekarang / teoretis)", "M pasar", "Beta", "Harga diharapkan", "Selisih", "Volatilitas", "z", "Hasil", "Pola"],
     ...[...list].sort((a, b) => a.code.localeCompare(b.code)).map((x) => [x.code, x.date0, x.price0, x.years, x.growth, x.theory, x.price1, x.ratio, m.factor, x.beta, x.expected, x.gap, x.vol, x.z, signalText(x), PATTERN[x.pattern][0]])]);
+}
+
+/* ================= Cash test: is the profit backed by money that outsiders can confirm? ================= */
+const CASH_LABEL = { backed: ["Laba didukung kas", "good", "✓"], look: ["Ada yang perlu dijelaskan", "fair", "!"], off: ["Laba kurang didukung kas", "bad", "✕"], unknown: ["Data belum cukup", "none", "–"] };
+const CHECK_ICON = { ok: ["yes", "✓"], look: ["maybe", "!"], off: ["no", "✕"] };
+
+/** [question, answer, why it matters, ordinary explanations for a warning] */
+function cashRows(s, t) {
+  const c = t.checks, span = `${t.from}–${t.to}`, d = (v) => `${nf(v, 0)} hari`;
+  return [
+    ["customers", "Apakah penjualan benar-benar dibayar pelanggan?", c.customers.toll ? "Tidak dinilai: perusahaan jalan tol mencatat pembangunan jalan sebagai pendapatan, padahal tidak ada kas dari pelanggan."
+      : has(c.customers.ratio) ? `Dari setiap Rp 100 penjualan, Rp ${nf(c.customers.ratio * 100, 0)} diterima tunai.` : "Penerimaan dari pelanggan tidak dilaporkan terpisah.",
+    "Penjualan fiktif tidak menghasilkan uang masuk. Angka 95 atau lebih wajar; di atas 100 biasanya karena PPN atau uang muka.", "Bisa wajar kalau penjualan tumbuh cepat atau pelanggannya membayar bertahap."],
+    ["profit", "Apakah laba berubah menjadi kas?", !has(c.profit.profit) ? "Labanya tidak lengkap." : c.profit.profit <= 0 ? `Total ${span} rugi ${big(-c.profit.profit)}, dan kas operasinya ${c.profit.cash > 0 ? "tetap positif" : "negatif"}: ${big(c.profit.cash)}.`
+      : `Laba ${big(c.profit.profit)}, kas operasi ${big(c.profit.cash)}, atau ${pct(c.profit.ratio, 0)} dari laba.`,
+    "Kas operasi biasanya lebih besar dari laba, karena penyusutan mengurangi laba tetapi tidak memakai kas. Bunga sudah dikurangkan.", s.model === "property" ? "Untuk properti, pembelian tanah dihitung sebagai kas keluar, jadi angka rendah belum tentu buruk." : "Sering karena untung investasi atau penilaian ulang, atau modal kerja membesar saat usaha tumbuh. Sewa toko dan menara tidak terlihat di sini."],
+    ["dividends", "Dari mana dividen dibayar?", c.dividends.paid > 0 ? `Dividen ${big(c.dividends.paid)}, sedangkan kas setelah belanja modal ${big(c.dividends.free)}.` : `Tidak ada dividen. Kas setelah belanja modal ${big(c.dividends.free)}.`,
+    "Dividen paling sulit dipalsukan karena uangnya sampai ke pemegang saham. Yang sehat dibayar dari kas usaha sendiri, bukan dari utang.", "Wajar kalau perusahaan sedang membangun besar-besaran, asalkan tidak berlangsung terus."],
+    ["tax", "Apakah pajaknya sepadan dengan labanya?", has(c.tax.ratio) ? (c.tax.ratio >= 0 ? `Pajak yang dibayar tunai ${pct(c.tax.ratio, 0)} dari laba sebelum pajak.` : "Pengembalian pajak lebih besar dari yang dibayar.") : "Pembayaran pajaknya tidak dilaporkan terpisah, atau perusahaan rugi.",
+    "Jarang ada yang mau membayar pajak atas laba palsu. Tarif umumnya 19–22%; di bawah 12% perlu dijelaskan.", "Bisa karena tax holiday, pajak final, untung investasi, rugi tahun lalu, atau Yahoo menggabungkan pengembalian pajak di angka ini."],
+    ["interest", "Apakah kasnya menghasilkan bunga?", has(c.interest.ratio) ? `Bunga yang diterima ${pct(c.interest.ratio)} setahun dari rata-rata kas. Kasnya ${pct(c.interest.share, 0)} dari aset.` : c.interest.share < 0.05 ? "Tidak dinilai: kasnya di bawah 5% dari aset." : "Bunga yang diterima tidak dilaporkan terpisah.",
+    "Kas yang benar-benar ada di bank menghasilkan bunga. Bunga di bawah 1% bisa berarti kasnya tidak selalu ada sepanjang tahun.", "Bisa karena kasnya baru masuk di akhir tahun, atau disimpan di giro."],
+    ["working", "Apakah piutang dan persediaan menumpuk?", [c.working.receivables && `Piutang ${d(c.working.receivables[0])} menjadi ${d(c.working.receivables[1])} penjualan`, c.working.stock && `persediaan ${d(c.working.stock[0])} menjadi ${d(c.working.stock[1])}`].filter(Boolean).join(", ").replace(/^p/, "P").replace(/$/, ".").replace(/^\.$/, "Datanya tidak lengkap."),
+    "Kalau penjualan dipaksakan, piutang naik lebih cepat dari penjualan. Persediaan yang menumpuk bisa berarti barang tidak laku.", "Bisa karena akuisisi, proyek baru, atau pelanggan besar yang membayar lebih lama."],
+    ["hard", "Berapa nilai buku tanpa aset yang sulit dicek?", has(c.hard.hard) ? `${rp(Math.round(c.hard.hard))} per saham, dari ${rp(Math.round(c.hard.book))} yang dilaporkan.${c.hard.hard > 0 ? ` Harga sekarang ${times(s.price / c.hard.hard, 2)} nilai itu.` : ""}` : "Modalnya negatif atau tidak lengkap.",
+    `Dikurangi goodwill dan aset tak berwujud, piutang lain-lain, dan pajak tangguhan.${has(c.hard.hard) ? ` Per saham: ${rp(Math.round(c.hard.intangibles))}, ${rp(Math.round(c.hard.other_receivables))}, dan ${rp(Math.round(c.hard.deferred_tax))}.` : ""}`, "Izin frekuensi, konsesi jalan tol, dan merek bisa benar-benar bernilai, jadi ini hitungan yang paling hati-hati."],
+  ];
+}
+
+function cashPanel(s, t) {
+  const el = $("#cash");
+  if (!el) return;
+  if (!t) {
+    el.innerHTML = `<h2>Uji kas</h2><p class="hint">${s.model === "bank" ? "Tidak berlaku untuk bank dan asuransi, karena uang adalah barang dagangannya: kas naik turun mengikuti simpanan dan kredit. Untuk bank, periksa kredit macet, cadangan kerugian, dan rasio modalnya di laporan resmi." : "Laporan arus kasnya belum lengkap."}</p>`;
+    return;
+  }
+  const [label, tone, icon] = CASH_LABEL[t.label], sum = (k) => t.years.reduce((a, y) => a + y[k], 0), n = t.count;
+  const row = (name, y, cls = "") => `<tr class="${cls}"><th scope="row">${name}</th>${["profit", "cash", "free", "paid"].map((k) => `<td class="${y[k] < 0 ? "down" : ""}">${big(y[k], "")}</td>`).join("")}</tr>`;
+  el.innerHTML = `<div class="h-row"><h2>Uji kas</h2><span class="badge ${tone}"><i aria-hidden="true">${icon}</i>${label}</span></div>
+    <p class="dv-say">Laba bisa diatur lewat perkiraan. Uang yang masuk dan keluar punya catatan di pihak lain: pelanggan, kantor pajak, bank, dan pemegang saham. ${n.ok} dari ${n.of} pemeriksaan cocok.</p>
+    <div class="table-scroll"><table class="band-table cash-table"><thead><tr><th>Tahun</th><th>Laba</th><th>Kas operasi</th><th>Sisa kas</th><th>Dividen</th></tr></thead>
+      <tbody>${t.years.map((y) => row(y.year, y)).join("")}${row("Total", { profit: sum("profit"), cash: sum("cash"), free: sum("free"), paid: sum("paid") }, "strong")}</tbody></table></div>
+    <p class="hint">Sisa kas = kas operasi dikurangi belanja modal. Laba termasuk bagian pemegang saham minoritas.${s.currency_note ? " Laporan dolar dihitung dengan kurs hari ini." : ""}</p>
+    <div class="rows cash-rows">${cashRows(s, t).map(([k, q, answer, why, other]) => { const st = t.checks[k].status, [cls, mark] = CHECK_ICON[st] || ["na", "–"];
+      return `<details><summary><span class="cash-q ${cls}"><i aria-label="${{ ok: "cocok", look: "perlu dijelaskan", off: "tidak cocok" }[st] || "tidak dinilai"}">${mark}</i><span><b>${q}</b><small>${answer}</small></span></span></summary><p>${why}</p>${st === "look" || st === "off" ? `<p>${other}</p>` : ""}</details>`; }).join("")}</div>
+    <p class="warn"><b>Tanda peringatan bukan bukti manipulasi.</b> Ini daftar hal yang perlu ditanyakan atau dicari di catatan laporan keuangan. Sebaliknya, lolos semua juga bukan jaminan. Ujinya belum dites sebagai sinyal beli atau jual. Sumber: arus kas dan neraca dari Yahoo Finance.</p>`;
 }
 
 /* ================= 9. Start-up and navigation ================= */

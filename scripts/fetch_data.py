@@ -39,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manual_data as manual
+import cash_test
 import divergence
 import signals
 
@@ -268,6 +269,7 @@ INCOME_FIELDS = {
     "tax": ["TaxProvision"],
     "ni": ["NetIncomeCommonStockholders", "NetIncome"],
     "ni_total": ["NetIncomeIncludingNoncontrollingInterests"],
+    "cost": ["CostOfRevenue", "ReconciledCostOfRevenue"],
 }
 BALANCE_FIELDS = {
     "equity": ["CommonStockEquity", "StockholdersEquity"],
@@ -284,13 +286,25 @@ BALANCE_FIELDS = {
     "inventory": ["Inventory"],
     "investment_property": ["InvestmentProperties"],
     "associates": ["LongTermEquityInvestment", "InvestmentsAndAdvances"],
+    "receivables": ["AccountsReceivable"],
+    "other_receivables": ["OtherReceivables"],
+    "intangibles": ["GoodwillAndOtherIntangibleAssets"],
+    "deferred_tax": ["NonCurrentDeferredTaxesAssets"],
 }
 CASHFLOW_FIELDS = {
-    "ocf": ["OperatingCashFlow", "CashFlowFromContinuingOperatingActivities"],
+    "ocf": ["OperatingCashFlow", "CashFlowFromContinuingOperatingActivities", "CashFlowsfromusedinOperatingActivitiesDirect"],
+    "received": ["ReceiptsfromCustomers"],
+    "tax_paid": ["TaxesRefundPaidDirect"],
+    "interest_received": ["InterestReceivedDirect"],
+    "interest_received_inv": ["InterestReceivedCfi"],
+    "interest_cff": ["InterestPaidCff"],
     "capex": ["CapitalExpenditure"],
     "fcf": ["FreeCashFlow"],
     "dividends_paid": ["CommonStockDividendPaid", "CashDividendsPaid"],
 }
+
+
+SAVED = 2      # raise this when a field is added above: every stock is then downloaded once more
 
 
 def is_rate_limit(e):
@@ -454,7 +468,7 @@ def fetch_ticker(yf, ticker, index_weekly):
         "quarter_revenue_growth": num(info.get("revenueGrowth")),
         "ttm": {"revenue": num(info.get("totalRevenue")), "ni": num(info.get("netIncomeToCommon")),
                 "ebitda": num(info.get("ebitda")), "ocf": num(info.get("operatingCashflow"))},
-        "trailing": trailing,
+        "trailing": trailing, "saved": SAVED,
         "beta_yahoo": num(info.get("beta")),
         **risk_stats(weekly, index_weekly),
         "annual": annual[-5:],
@@ -781,7 +795,7 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
              current_ratio=div(bal.get("current_assets"), bal.get("current_liabilities")),
              associates=bal.get("associates") or 0.0,
              property_assets=(bal.get("inventory") or 0) + (bal.get("investment_property") or 0),
-             balance_date=bal.get("date"), years=years)
+             balance_date=bal.get("date"), years=years, balance=bal)
     eps, bvps = div(m["net_income"], shares), div(equity, shares)
     m.update(eps=eps, bvps=bvps)
 
@@ -1765,6 +1779,14 @@ def build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly):
             stock["anomaly"] = localise(find_anomaly(m, cache[t], scores[t], market, prices.get(t), price_market, cfg))
             d = compared.get(stock["code"])
             stock["divergence"] = divergence.summary(d) if d else None
+            try:
+                test = cash_test.assess(m)
+            except Exception as e:      # one odd statement must not hide the stock
+                log(f"WARNING: {t}: cash test not calculated: {e!r}")
+                test = None
+            stock["cash"] = {"label": test["label"], **test["count"]} if test else None
+            if d:
+                d["cash"] = test
             out.append(stock)
         except Exception as e:
             failed[t] = f"scoring failed: {e}"
@@ -1799,8 +1821,7 @@ def main():
     store = read_json(CACHE_FILE, {})
     cache, usd_idr, fx_weekly = store.get("stocks", {}), store.get("usd_idr"), store.get("fx_weekly") or {}
     cache = {t: r for t, r in cache.items() if t in tickers}      # forget removed tickers
-    # New stocks, and those saved before the app kept 10 years of prices or like-for-like 12-month figures.
-    missing = [t for t in tickers if not cache.get(t, {}).get("long") or "trailing" not in cache[t]]
+    missing = [t for t in tickers if not cache.get(t, {}).get("long") or cache[t].get("saved") != SAVED]
     download_errors = {}
     fetched_ok = 0
 
