@@ -386,3 +386,5 @@ td small { display: block; }
 .mini .why-row td { max-width: 78vw; }
 .seg button:disabled { opacity: .4; }
 @media (max-width: 480px) { .dv .mini { font-size: 12px; } .dv .mini th, .dv .mini td { padding-right: 6px; } .dv .why-row td { max-width: 300px; } }
+.dv .h-row { flex-wrap: wrap; gap: 8px 16px; }
+@media (max-width: 480px) { .dv > .h-row h2 { flex: 1 1 100%; } }

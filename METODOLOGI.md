@@ -51,7 +51,8 @@ ukuran tidak bisa dipakai, bobot sisanya dinaikkan secara proporsional.
 - Rugi di awal atau di akhir, karena pertumbuhannya tidak bermakna.
 - Laba atau EBITDA di luar 0,5 sampai 2 kali biasanya (median tiga tahun terdekat) di awal atau di akhir. Tanpa aturan ini,
   satu untung atau rugi investasi bisa menentukan seluruh hasil.
-- Penyajian laporan berubah sehingga angkanya tidak sebanding.
+- Penyajian laporan berubah sehingga angkanya tidak sebanding. Di grafik **Awal = 100**, garisnya tetap disambung kalau
+  perusahaan menerbitkan angka tahun peralihan dalam dua versi (EMTK 2022, CPIN 2018). Rumusnya sendiri tidak memakai sambungan itu.
 
 **Kapan disebut divergensi:** z di bawah −1 (harga tertinggal) atau di atas +1 (harga mendahului), **dan** minimal dua ukuran
 kinerja bisa dipakai, **dan** masing-masing menunjuk arah yang sama.

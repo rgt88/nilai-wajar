@@ -943,29 +943,45 @@ function drawDivergence(d, view) {
   view.charts = [];
   const box = $("#dv-charts");
   if (!window.Chart) { box.innerHTML = `<p class="hint">Grafik tidak bisa dimuat. Semua angkanya ada di tabel di bawah.</p>`; return; }
-  const index = view.mode === "index" && d.starts[view.start];
+  const index = view.mode === "index";
   const to = Date.parse(`${d.now.date}T00:00:00Z`) + 20 * 864e5;
-  const from = index ? Date.parse(`${index.date0}T00:00:00Z`) - 10 * 864e5 : to - view.years * 365.25 * 864e5;
+  let from = to - view.years * 365.25 * 864e5;
+  const at = (r) => Date.parse(`${r.date}T00:00:00Z`), out = (r) => at(r) + (r.year ? 90 * 864e5 : 0);   // out: when investors could read it
+  let first = null;
+  if (index) {
+    // The first report inside the chosen range that has a price, or the starting year picked for the formula.
+    const all = weeklyPrices(d, view.adjusted), priced = d.rows.filter((r) => r.year && all.some((q) => q.x <= out(r) && q.x > out(r) - 15 * 864e5));
+    first = view.since ? priced.find((r) => r.year === view.since) : priced.find((r) => out(r) >= from) || priced.at(-1);
+    if (first) from = out(first) - 10 * 864e5;
+  }
   const prices = weeklyPrices(d, view.adjusted).filter((q) => q.x >= from), keys = d.bank ? ["revenue", "ni"] : ["revenue", "ebitda", "ni"];
-  const at = (r) => Date.parse(`${r.date}T00:00:00Z`);
   const add = (canvas, options, datasets) => { const c = new Chart(canvas, { type: "line", data: { datasets }, options, plugins: [yearLines] }); view.charts.push(c); state.charts.push(c); };
-  if (view.mode === "index") {
-    // Every line starts at 100 in the starting year of the formula, with results per share as in the formula.
-    if (!index) { box.innerHTML = `<p class="hint">Belum ada tahun awal yang harga dan kinerjanya sama-sama diketahui.</p>`; return; }
-    const at0 = d.rows.findIndex((r) => r.year === view.start), first = d.rows[at0], shown = d.rows.slice(at0), left = [];
-    const t0 = Date.parse(`${index.date0}T00:00:00Z`), p0 = prices.find((q) => q.x >= t0).y;
-    const value = (r, k) => (has(r[k]) && r.shares ? r[k] * (k === "ni" ? 1 : r.own) / r.shares : null);
-    const sets = [lineSet("price", "Harga", prices.filter((q) => q.x >= t0).map((q) => ({ x: q.x, y: q.y / p0 * 100 })))];
+  if (index) {
+    if (!first) { box.innerHTML = `<p class="hint">Belum ada laporan yang harganya juga diketahui.</p>`; return; }
+    const shown = d.rows.slice(d.rows.indexOf(first)), notes = [], start = prices.filter((q) => q.x <= out(first)).at(-1), p0 = start.y;
+    const sets = [lineSet("price", "Harga", prices.filter((q) => q.x >= start.x).map((q) => ({ x: q.x, y: q.y / p0 * 100 })))];
     keys.forEach((k) => {
-      const limit = d.breaks[k]?.[0], rows = shown.filter((r) => has(value(r, k)) && !(limit && r.year && r.year < limit)), base = rows[0] === first ? value(first, k) : null;
-      if (!(base > 0)) { left.push(RESULT[k]); return; }
-      sets.push(lineSet(k, RESULT[k], rows.map((r) => ({ x: Math.min(Date.parse(`${addDays(r.date, r.year ? 90 : 0)}T00:00:00Z`), to), y: value(r, k) / base * 100, hollow: !r.year, note: rowName(r) }))));
+      // Results per share, as in the formula. Years from before a restatement are linked with the year that was published both ways.
+      const [limit, , link] = d.breaks[k] || [];
+      const old = (r) => limit && r.year && r.year < limit;
+      const value = (r) => (has(r[k]) && r.shares ? r[k] * (k === "ni" ? 1 : r.own) / r.shares * (old(r) && link ? link : 1) : null);
+      const rows = shown.filter((r) => has(value(r)) && (!old(r) || link)), base = rows.findIndex((r) => value(r) > 0);
+      if (base < 0 || rows.length - base < 2) { notes.push(`${RESULT[k]} tidak ditampilkan karena rugi atau datanya tidak ada`); return; }
+      const b = rows[base];
+      if (b !== first) notes.push(`${RESULT[k]} mulai dari 100 pada laporan ${rowName(b)}, karena sebelumnya rugi, tidak ada, atau tidak sebanding`);
+      if (link && rows.slice(base).some(old)) notes.push(`${RESULT[k]} sebelum ${limit} disambung dengan angka ${limit} yang disajikan dalam dua versi`);
+      sets.push(lineSet(k, RESULT[k], rows.slice(base).map((r) => ({ x: Math.min(out(r), to), y: value(r) / value(b) * 100, hollow: !r.year, note: rowName(r) }))));
     });
-    box.innerHTML = `<div class="dv-key">${sets.map((s) => { const k = keys.find((q) => RESULT[q] === s.label); return `<span><svg width="26" height="12" aria-hidden="true"><line x1="0" x2="26" y1="6" y2="6" stroke="${s.borderColor}" stroke-width="2" stroke-dasharray="${k ? DASHES[k].join(" ") : ""}"/>${k ? { rect: `<rect x="9" y="2" width="8" height="8" fill="${s.borderColor}"/>`, triangle: `<path d="M13 1 18 10H8Z" fill="${s.borderColor}"/>`, circle: `<circle cx="13" cy="6" r="4" fill="${s.borderColor}"/>` }[MARK[k]] : ""}</svg>${s.label}</span>`; }).join("")}</div><div class="canvas tall"><canvas id="dv-index" role="img" aria-label="Harga dan kinerja per saham, awal sama dengan 100"></canvas></div>
-      <p class="hint">Semua garis mulai dari 100 saat laporan ${rowName(first)} terbit, per saham. ${left.length ? `${left.join(" dan ")} tidak ditampilkan karena rugi, tidak sebanding, atau tidak ada di tahun awal. Ganti tahun awalnya di bawah. ` : ""}Garis kinerja di atas garis harga berarti harga tertinggal.</p>`;
     sets.forEach((x) => { const k = keys.find((q) => RESULT[q] === x.label); if (k) x.borderDash = DASHES[k]; });
-    const o = timeOptions(from, to, (v) => nf(v, 0), (v) => nf(v), true), top = Math.max(...sets.flatMap((s) => s.data.map((q) => q.y)));
-    if (top > 600) { o.scales.y.max = 600; box.insertAdjacentHTML("beforeend", `<p class="hint">Garis di atas 600 terpotong supaya garis lain tetap terbaca.</p>`); }
+    const o = timeOptions(from, to, (v) => nf(v, 0), (v) => nf(v), true), ys = sets.flatMap((s) => s.data.map((q) => q.y));
+    // Profit can swing so far that it flattens every other line, so the scale follows the others.
+    const calm = sets.filter((s) => s.label !== RESULT.ni).flatMap((s) => s.data.map((q) => q.y));
+    const top = Math.min(600, Math.max(200, Math.ceil(Math.max(...calm) * 1.1 / 50) * 50)), low = Math.min(...ys) < 0 ? -100 : 0;
+    if (Math.max(...ys) > top || Math.min(...ys) < low) { notes.push(`Garis di luar ${low} sampai ${nf(top)} terpotong supaya garis lain terbaca; ketuk titiknya di mode Rupiah untuk angka lengkapnya`); }
+    if (Math.max(...ys) > top) o.scales.y.max = top;
+    o.scales.y.min = low;
+    box.innerHTML = `<div class="dv-key">${sets.map((s) => { const k = keys.find((q) => RESULT[q] === s.label); return `<span><svg width="26" height="12" aria-hidden="true"><line x1="0" x2="26" y1="6" y2="6" stroke="${s.borderColor}" stroke-width="2" stroke-dasharray="${k ? DASHES[k].join(" ") : ""}"/>${k ? { rect: `<rect x="9" y="2" width="8" height="8" fill="${s.borderColor}"/>`, triangle: `<path d="M13 1 18 10H8Z" fill="${s.borderColor}"/>`, circle: `<circle cx="13" cy="6" r="4" fill="${s.borderColor}"/>` }[MARK[k]] : ""}</svg>${s.label}</span>`; }).join("")}</div><div class="canvas tall"><canvas id="dv-index" role="img" aria-label="Harga dan kinerja per saham, awal sama dengan 100"></canvas></div>
+      <p class="hint">Mulai dari 100 saat laporan ${rowName(first)} terbit, per saham. Garis kinerja di atas garis harga berarti harga tertinggal. ${notes.map((t) => `${t}.`).join(" ")}</p>`;
     add($("#dv-index"), o, sets);
     return;
   }
@@ -1065,7 +1081,7 @@ async function divergencePanel(s) {
   }
   if ($("#dv") !== el) return;      // the reader has already opened another stock
   const span = (Date.parse(d.now.date) - (weeklyPrices(d)[0]?.x || 0)) / (365.25 * 864e5), firstYear = d.rows[0]?.year;
-  const view = { years: span > 5.5 ? 10 : 5, mode: "rupiah", adjusted: false, start: d.default, open: false, charts: [] };
+  const view = { years: span > 5.5 ? 10 : 5, mode: "rupiah", adjusted: false, start: d.default, since: null, open: false, charts: [] };
   const starts = Object.keys(d.starts), src = Object.values(d.sources);
   el.innerHTML = `<div class="h-row"><h2>Harga lawan kinerja</h2><div class="seg" role="group" aria-label="Rentang grafik">${[1, 3, 5, 10].map((y) => `<button type="button" data-years="${y}">${y}T</button>`).join("")}</div></div>
     <div class="dv-bar"><div class="seg" role="group" aria-label="Skala"><button type="button" data-mode="rupiah">Rupiah</button><button type="button" data-mode="index">Awal = 100</button></div>
@@ -1078,15 +1094,14 @@ async function divergencePanel(s) {
     <div class="dv-foot"><button type="button" id="dv-csv">Unduh data dan hitungan (CSV)</button>
     <p class="hint">Sumber: Yahoo Finance untuk harga dan laporan 2022 ke atas.${src.map((x) => ` <a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>${x.official ? "" : " (bukan sumber resmi)"}.`).join("")}</p></div>`;
   const draw = () => {
-    el.querySelectorAll("[data-years]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.years === view.years));
-    el.querySelectorAll("[data-years]").forEach((b) => { b.disabled = view.mode === "index"; });
+    el.querySelectorAll("[data-years]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.years === view.years && !(view.mode === "index" && view.since)));
     el.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === view.mode));
     drawDivergence(d, view);
   };
-  el.querySelectorAll("[data-years]").forEach((b) => { b.onclick = () => { view.years = +b.dataset.years; draw(); }; });
+  el.querySelectorAll("[data-years]").forEach((b) => { b.onclick = () => { view.years = +b.dataset.years; view.since = null; draw(); }; });
   el.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => { view.mode = b.dataset.mode; draw(); }; });
   if ($("#dv-adj")) $("#dv-adj").onchange = (e) => { view.adjusted = e.target.checked; draw(); };
-  if ($("#dv-start")) $("#dv-start").onchange = (e) => { view.start = +e.target.value; renderVerdict(d, view); if (view.mode === "index") draw(); };
+  if ($("#dv-start")) $("#dv-start").onchange = (e) => { view.start = view.since = +e.target.value; renderVerdict(d, view); if (view.mode === "index") draw(); };
   $("#dv-csv").onclick = () => stockCSV(s.code, d);
   draw();
   renderVerdict(d, view);

@@ -65,7 +65,8 @@
     "EMTK": {
       "revenue": [
         2022,
-        "Pendapatan 2022 disajikan ulang dari Rp 15,5 T menjadi Rp 9,9 T, jadi tahun sebelumnya tidak sebanding"
+        "Pendapatan 2022 disajikan ulang dari Rp 15,5 T menjadi Rp 9,9 T, jadi tahun sebelumnya tidak sebanding",
+        0.63487
       ],
       "ebitda": [
         2022,
@@ -75,7 +76,8 @@
     "CPIN": {
       "revenue": [
         2018,
-        "Penjualan neto disajikan ulang mulai 2018, jadi 2016 dan 2017 tidak sebanding"
+        "Penjualan neto disajikan ulang mulai 2018, jadi 2016 dan 2017 tidak sebanding",
+        0.75246
       ]
     },
     "ADRO": {
