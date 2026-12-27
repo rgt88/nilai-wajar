@@ -393,7 +393,8 @@ def table(found, market):
                 "code": code, **{k: x[k] for k in ("date0", "price0", "years", "growth", "theory", "beta", "vol", "expected",
                                                    "gap", "z", "signal", "pattern", "price_rate", "measures", "agree")},
                 "price1": d["now"]["price"], "ratio": d["now"]["price"] / x["theory"],
-                "trend": {f: [k["trend"], k["rate"]] for f, k in x["k"].items()}})
+                "until": d["rows"][-1]["date"],      # end of the latest results used
+                "trend": {f: [k["trend"], k["rate"], k["growth"]] for f, k in x["k"].items()}})
     return {"market": market, "years": years}
 
 

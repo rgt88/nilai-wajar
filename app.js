@@ -1184,7 +1184,7 @@ async function divergencePanel(s) {
   if ($("#dv") !== el) return;      // the reader has already opened another stock
   const span = (Date.parse(d.now.date) - (weeklyPrices(d)[0]?.x || 0)) / (365.25 * 864e5), firstYear = d.rows[0]?.year;
   const view = { years: span > 5.5 ? 10 : 5, mode: "rupiah", adjusted: false, start: d.default, since: null, open: false, charts: [] };
-  const starts = Object.keys(d.starts), src = Object.values(d.sources);
+  const starts = Object.keys(d.starts), src = Object.values(d.sources), last = d.rows.at(-1);
   el.innerHTML = `<h2>Harga lawan kinerja</h2>
     <h3 class="dv-title">Tahun ke tahun</h3>
     <div id="dv-years"></div>
@@ -1194,7 +1194,7 @@ async function divergencePanel(s) {
     <div id="dv-charts"></div>
     <p class="hint">Harga sejak ${date(new Date(weeklyPrices(d)[0].x).toISOString().slice(0, 10))}, kinerja sejak ${firstYear}. Titik kosong adalah 12 bulan terakhir.${span < 9.5 ? " Rentang 10 tahun terisi sejauh datanya ada." : ""}${d.usd ? " Laporan dalam dolar dihitung dengan kurs tiap akhir tahun." : ""} ${Object.values(d.breaks).map((b) => esc(b[1])).filter((t, i, a) => a.indexOf(t) === i).map((t) => `${t}.`).join(" ")}</p>
     <h3 class="dv-title">Dulu lawan sekarang</h3>
-    <p class="dv-say">Bagian ini hanya membandingkan dua titik: satu tahun awal dan hari ini. Naik turun di antaranya ada di tabel di atas.</p>
+    <p class="dv-say">Bagian ini hanya membandingkan dua titik: laporan tahun yang kamu pilih dan laporan terbaru${last.year ? "" : ` (12 bulan sampai ${new Date(`${last.date}T00:00:00Z`).toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" })})`}. Naik turun di antaranya ada di tabel di atas.</p>
     ${starts.length ? `<label class="dv-start">Tahun awal <select id="dv-start">${starts.map((y) => `<option value="${y}"${+y === view.start ? " selected" : ""}>Laporan ${y}</option>`).join("")}</select></label>` : ""}
     <div id="dv-result"></div>
     <div class="dv-foot"><button type="button" id="dv-csv">Unduh data dan hitungan (CSV)</button>
@@ -1227,16 +1227,20 @@ async function renderDivergence() {
   const middle = years.reduce((a, y) => (Math.abs(all.years[y][0].years - 3) < Math.abs(all.years[a][0].years - 3) ? y : a), years.at(-1));
   if (!years.includes(state.dvYear)) state.dvYear = middle;
   const y = state.dvYear, list = all.years[y], m = all.market[y], name = Object.fromEntries(state.stocks.map((s) => [s.code, s.name]));
+  const until = list.reduce((a, x) => (x.until > a ? x.until : a), ""), late = list.filter((x) => x.until !== until).length;
+  const idMonth = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" });
   const order = (sign) => (a, b) => sign * (a.z - b.z);
   const row = (x) => `<li><a href="#/${x.code}"><div class="o-head"><span><b>${x.code}</b> <small>${esc(name[x.code])}</small></span><b class="${x.z < 0 ? "low" : "high"}">z ${n2(x.z, 1)}</b></div>
     <div class="o-foot"><span>${PATTERN[x.pattern][0]}</span><span>${x.gap < 0 ? `${pct(-x.gap, 0)} di bawah` : `${pct(x.gap, 0)} di atas`} harga yang diharapkan</span></div>
-    <div class="o-foot"><span>Harga ${signed(x.price_rate, 0)} per tahun</span><span>${Object.keys(RESULT).filter((k) => x.trend[k]).map((k) => `${{ revenue: "pendapatan", ebitda: "EBITDA", ni: "laba" }[k]} ${has(x.trend[k][1]) ? signed(x.trend[k][1], 0) : x.trend[k][0] === "down" ? "rugi/turun" : DASH}`).join(", ")}</span></div></a></li>`;
+    <div class="o-foot"><span>Harga ${signed(x.price1 / x.price0 - 1, 0)}, dari ${rp(Math.round(x.price0))} ke ${rp(x.price1)}</span></div>
+    <div class="o-foot"><span>${Object.keys(RESULT).filter((k) => x.trend[k]).map((k) => `${{ revenue: "Pendapatan", ebitda: "EBITDA", ni: "Laba" }[k]} ${has(x.trend[k][2]) ? signed(x.trend[k][2] - 1, 0) : x.trend[k][0] === "down" ? "rugi/turun" : DASH}`).join(", ")}${x.until !== until ? ` (sampai ${idMonth(x.until)})` : ""}</span></div></a></li>`;
   const block = (title, text, rows, closed) => { const body = rows.length ? `<ul class="odd-list">${rows.map(row).join("")}</ul>` : `<p class="hint none">Tidak ada saat ini.</p>`;
     return closed ? `<details class="odd-block panel"><summary><h2>${title}</h2><b>${rows.length}</b></summary><p class="hint">${text}</p>${body}</details>` : `<section class="odd-block panel"><div class="h-row"><h2>${title}</h2><b class="total">${rows.length}</b></div><p class="hint">${text}</p>${body}</section>`; };
   const quiet = list.filter((x) => x.signal === "none"), fell = ["profit_up", "below_ebitda", "holding", "lagging"];
   el.innerHTML = `<h1 class="o-title">Apakah harga bergerak searah dengan kinerja?</h1>
     <p class="o-intro">Kalau pasar menilai perusahaan sama seperti dulu, harganya seharusnya tumbuh secepat kinerja per sahamnya. Daftar ini menunjukkan saham yang menyimpang, setelah disesuaikan dengan pergerakan pasar.</p>
-    <label class="dv-start">Bandingkan sejak laporan <select id="dv-year">${years.map((v) => `<option${v === y ? " selected" : ""}>${v}</option>`).join("")}</select></label>
+    <label class="dv-start">Titik awal <select id="dv-year">${years.map((v) => `<option value="${v}"${v === y ? " selected" : ""}>Laporan ${v}</option>`).join("")}</select></label>
+    <p class="dv-say"><b>Titik akhirnya selalu laporan terbaru:</b> kinerja 12 bulan sampai ${idMonth(until)} dan harga ${date(state.meta.market_date)}.${late ? ` ${late} saham memakai laporan yang lebih lama, dan ditandai.` : ""} Titik awalnya laporan ${y}, dengan harga saat laporan itu terbit (sekitar akhir Maret ${+y + 1}). Kinerja dihitung per saham.</p>
     <p class="hint">Sejak laporan ${y}, saham pada umumnya kini dihargai ${m.factor < 1 ? `${pct(1 - m.factor, 0)} lebih murah` : `${pct(m.factor - 1, 0)} lebih mahal`} untuk kinerja yang sama (median ${m.stocks} saham). Perubahan itu sudah dikeluarkan dari hitungan.</p>
     ${trackNote("behind")}
     <div class="odd-grid">${block("Harga tertinggal dari kinerja", "Harga di bawah yang diharapkan, melewati gerak wajar, dan minimal dua ukuran kinerja sepakat.", list.filter((x) => x.signal === "behind").sort(order(1)))}
