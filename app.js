@@ -53,6 +53,7 @@ const RISK = ["Low", "Medium", "High", "Very High"];
 const state = {
   meta: null, stocks: [], tab: "all", query: "", sort: { key: "upside", dir: -1 },
   watch: new Set(), helpFor: "", charts: [], listScroll: 0, list: "#/", oddModel: "", oddTrend: "", oddClean: false,
+  long: {}, dvYear: "",
 };
 
 // Storage can be blocked (private mode), so every access is guarded.
@@ -81,6 +82,7 @@ async function load() {
       const data = await getJSON(`data/stocks.json?v=${encodeURIComponent(meta.built || meta.last_updated)}`);
       // Defaults keep the app working if saved data comes from an older version of the script.
       state.meta = { withheld: [], manual: { shown: 0, rejected: [], due: [] }, ...meta };
+      state.long = {};
       state.stocks = data.stocks.map((s) => ({ manual: [], corrections: [], checks: [], fair_history: [], yardsticks: {}, steps: [], anomaly: null, ...s }));
       renderMeta();
       route();
@@ -171,6 +173,7 @@ const COLUMNS = [
     cell: (s) => `<span class="${moveClass(toPrice(s, "ps", "median"))}">${signed(toPrice(s, "ps", "median"), 0)}</span>` },
   { key: "pz", label: "Price vs past", get: (s) => s.anomaly?.price?.score, low: true, cell: (s) => sdText(s.anomaly?.price?.score) },
   { key: "z", label: "Fundamentals vs past", get: (s) => s.anomaly?.score, low: true, cell: (s) => sdText(s.anomaly?.score) },
+  { key: "dv", label: "Price vs results", get: (s) => s.divergence?.z, low: true, cell: (s) => (s.divergence ? `<span class="${s.divergence.signal === "behind" ? "low" : s.divergence.signal === "ahead" ? "high" : ""}">${n2(s.divergence.z, 1)}</span><small>since ${s.divergence.from}</small>` : DASH) },
   { key: "biz", label: "Business", get: (s) => ({ Improving: 3, Steady: 2, Mixed: 1, Weakening: 0 })[s.anomaly?.business], cell: (s) => s.anomaly?.business || DASH },
   { key: "score", label: "Snowflake", get: (s) => (s.withheld ? null : s.snowflake.total), cell: (s) => (s.withheld ? DASH : `${s.snowflake.total}/30`) },
   { key: "moat", label: "Moat", get: (s) => (s.withheld ? null : s.moat.score), cell: (s) => (s.withheld ? DASH : s.moat.rating.replace(" Moat", "")) },
@@ -224,6 +227,7 @@ const COLUMN_HELP = {
   "to-ps": "Perubahan harga kalau rasio harga terhadap pendapatan kembali ke mediannya sejak 2023. Tidak berlaku untuk bank.",
   "pz": "Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi.",
   "z": "Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya.",
+  "dv": "Skor z divergensi, sejak laporan sekitar 3 tahun lalu. Minus berarti harga tertinggal dari kinerja, plus berarti mendahului. Di antara -1 dan +1 masih gerak wajar.",
   "biz": "Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah.",
   "score": "Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen.",
   "moat": "Keunggulan bersaing: No tidak terlihat, Narrow ada, Wide kuat.",
@@ -642,7 +646,7 @@ function renderDetail(s) {
   const dividendSeries = [{ label: "Dividend a share", data: s.dividends.map(([, v]) => v), color: AQUA }];
 
   el.innerHTML = `
-    <div class="d-nav"><a href="${state.list}">← ${state.list === "#/all" ? "All stocks" : "Anomalies"}</a>
+    <div class="d-nav"><a href="${state.list}">← ${{ "#/all": "All stocks", "#/divergensi": "Divergensi" }[state.list] || "Anomalies"}</a>
       <button type="button" id="watch" aria-pressed="${watching}">${watching ? "Watching" : "Watch"}</button></div>
     <header class="d-head">
       <div><h1>${s.code}</h1><p>${esc(s.name)}<br><small>${esc(s.model_label)}${s.industry ? `, ${esc(s.industry)}` : ""}</small></p></div>
@@ -653,6 +657,7 @@ function renderDetail(s) {
 
     <div class="grid-2">
       ${s.withheld ? "" : oddPanel(s)}
+      ${s.withheld ? "" : `<section class="panel wide dv" id="dv" lang="id"><h2>Harga lawan kinerja</h2><p class="hint">Memuat data jangka panjang.</p></section>`}
       <section class="panel fair">
         <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
         ${gauge(s)}${verdict(s)}
@@ -693,6 +698,7 @@ function renderDetail(s) {
     </div>`;
 
   drawCharts(s, finance, dividendSeries, years, divLabels);
+  divergencePanel(s);
   $("#watch").onclick = (e) => {
     state.watch.has(s.code) ? state.watch.delete(s.code) : state.watch.add(s.code);
     saveWatch();
@@ -878,32 +884,274 @@ function drawCharts(s, finance, dividendSeries, years, divLabels) {
   });
 }
 
-/* ================= 8. Start-up and navigation ================= */
+/* ================= 8. Divergence: price against results (in Indonesian) ================= */
+const RESULT = { revenue: "Pendapatan", ebitda: "EBITDA operasi", ni: "Laba bersih" };
+const LINE = { price: BLUE, revenue: AQUA, ebitda: "#d55181", ni: ORANGE };
+const MARK = { revenue: "rect", ebitda: "triangle", ni: "circle" }, DASHES = { revenue: [7, 4], ebitda: [2, 3], ni: [] };   // told apart without colour too
+const PATTERN = {
+  profit_up: ["Laba naik, harga turun", "Laba per saham bertambah, tetapi harganya turun."],
+  below_ebitda: ["Pendapatan naik, laba turun, harga turun", "EBITDA operasinya tidak turun. Laba tertekan pos di bawah EBITDA: penyusutan, bunga, pajak, atau investasi."],
+  margin: ["Pendapatan naik, laba turun, harga turun", "EBITDA operasinya juga turun atau tidak tersedia, jadi penurunan laba bisa berasal dari usaha utamanya."],
+  holding: ["Kinerja bertahan, harga turun", "Pendapatan naik atau laba stabil, tetapi harganya turun."],
+  both_down: ["Laba dan harga sama-sama turun", "Harga turun searah dengan labanya."],
+  both_up: ["Laba dan harga sama-sama naik", "Harga naik searah dengan labanya."],
+  price_only: ["Laba turun, harga naik", "Harga naik walaupun laba per saham turun."],
+  lagging: ["Laba naik, harga diam", "Laba per saham bertambah, tetapi harganya hampir tidak bergerak."],
+  unclear: ["Arah tidak jelas", "Laba dan harga tidak menunjukkan arah yang jelas."],
+};
+const signalText = (x) => x.signal === "behind" ? `Harga ${x.z <= -2 ? "jauh " : ""}tertinggal dari kinerja`
+  : x.signal === "ahead" ? `Harga ${x.z >= 2 ? "jauh " : ""}mendahului kinerja`
+    : x.measures < 2 ? "Belum bisa disimpulkan, datanya kurang" : !x.agree ? "Ukurannya tidak sepakat" : "Masih dalam gerak wajar";
+const n2 = (v, d = 2) => (has(v) ? nf(v, d) : DASH);
+const perShare = (v) => (has(v) ? `Rp${NB}${nf(v, 0, Math.abs(v) < 1000 ? 1 : 0)}` : DASH);
+const rowName = (r) => (r.year ? String(r.year) : "12 bulan");
+const addDays = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+
+function weeklyPrices(d, adjusted) {
+  const p = d.prices, values = (adjusted && p.adj) || p.close;
+  return values.map((v, i) => ({ x: Date.parse(`${p.dates ? p.dates[i] : addDays(p.start, 7 * i)}T00:00:00Z`), y: v })).filter((q) => has(q.y) && q.x);
+}
+
+/** Time axis without a date library. Each year is named in its middle, so a year-end result sits at the end of its own year. */
+function timeOptions(from, to, format, tick, showYears) {
+  const o = baseOptions(format, tick);
+  o.scales.x = { type: "linear", min: from, max: to, grid: { display: false }, border: { color: GRID },
+    afterBuildTicks: (axis) => { axis.ticks = []; for (let y = new Date(from).getUTCFullYear(); Date.UTC(y, 6) <= to; y++) if (Date.UTC(y, 6) >= from) axis.ticks.push({ value: Date.UTC(y, 6) }); },
+    ticks: { display: showYears, color: MUTED, maxRotation: 0, autoSkip: true, autoSkipPadding: 14, callback: (v) => new Date(v).getUTCFullYear() } };
+  o.scales.y.afterFit = (axis) => { axis.width = 62; };      // same left edge, so the years line up
+  o.layout = { autoPadding: false, padding: { right: 18, top: 6, bottom: 2 } };
+  o.interaction = { mode: "nearest", axis: "x", intersect: false };
+  o.plugins.tooltip.callbacks.title = (items) => date(new Date(items[0].parsed.x).toISOString().slice(0, 10));
+  o.plugins.tooltip.callbacks.label = (c) => ` ${format(c.parsed.y)}  ${c.dataset.label}${c.raw.note ? `, ${c.raw.note}` : ""}`;
+  return o;
+}
+/** Thin lines where one year ends and the next begins. */
+const yearLines = {
+  id: "yearLines",
+  beforeDatasetsDraw({ ctx, chartArea: a, scales: { x } }) {
+    ctx.save(); ctx.strokeStyle = GRID; ctx.lineWidth = 1;
+    for (let y = new Date(x.min).getUTCFullYear() + 1; Date.UTC(y, 0) <= x.max; y++) { const px = x.getPixelForValue(Date.UTC(y, 0)); ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke(); }
+    ctx.restore();
+  },
+};
+const lineSet = (key, label, data) => ({ label, data, borderColor: LINE[key], backgroundColor: LINE[key], borderWidth: 2, tension: 0, parsing: false,
+  pointRadius: key === "price" ? 0 : data.map((q) => (q.hollow ? 5 : 4)), pointHoverRadius: 6, pointHitRadius: 14, pointBorderWidth: 2, pointStyle: MARK[key] || "circle",
+  pointBackgroundColor: key === "price" ? LINE.price : data.map((q) => (q.hollow ? SURFACE : LINE[key])) });
+
+function drawDivergence(d, view) {
+  view.charts.forEach((c) => { state.charts = state.charts.filter((x) => x !== c); c.destroy(); });
+  view.charts = [];
+  const box = $("#dv-charts");
+  if (!window.Chart) { box.innerHTML = `<p class="hint">Grafik tidak bisa dimuat. Semua angkanya ada di tabel di bawah.</p>`; return; }
+  const index = view.mode === "index" && d.starts[view.start];
+  const to = Date.parse(`${d.now.date}T00:00:00Z`) + 20 * 864e5;
+  const from = index ? Date.parse(`${index.date0}T00:00:00Z`) - 10 * 864e5 : to - view.years * 365.25 * 864e5;
+  const prices = weeklyPrices(d, view.adjusted).filter((q) => q.x >= from), keys = d.bank ? ["revenue", "ni"] : ["revenue", "ebitda", "ni"];
+  const at = (r) => Date.parse(`${r.date}T00:00:00Z`);
+  const add = (canvas, options, datasets) => { const c = new Chart(canvas, { type: "line", data: { datasets }, options, plugins: [yearLines] }); view.charts.push(c); state.charts.push(c); };
+  if (view.mode === "index") {
+    // Every line starts at 100 in the starting year of the formula, with results per share as in the formula.
+    if (!index) { box.innerHTML = `<p class="hint">Belum ada tahun awal yang harga dan kinerjanya sama-sama diketahui.</p>`; return; }
+    const at0 = d.rows.findIndex((r) => r.year === view.start), first = d.rows[at0], shown = d.rows.slice(at0), left = [];
+    const t0 = Date.parse(`${index.date0}T00:00:00Z`), p0 = prices.find((q) => q.x >= t0).y;
+    const value = (r, k) => (has(r[k]) && r.shares ? r[k] * (k === "ni" ? 1 : r.own) / r.shares : null);
+    const sets = [lineSet("price", "Harga", prices.filter((q) => q.x >= t0).map((q) => ({ x: q.x, y: q.y / p0 * 100 })))];
+    keys.forEach((k) => {
+      const limit = d.breaks[k]?.[0], rows = shown.filter((r) => has(value(r, k)) && !(limit && r.year && r.year < limit)), base = rows[0] === first ? value(first, k) : null;
+      if (!(base > 0)) { left.push(RESULT[k]); return; }
+      sets.push(lineSet(k, RESULT[k], rows.map((r) => ({ x: Math.min(Date.parse(`${addDays(r.date, r.year ? 90 : 0)}T00:00:00Z`), to), y: value(r, k) / base * 100, hollow: !r.year, note: rowName(r) }))));
+    });
+    box.innerHTML = `<div class="dv-key">${sets.map((s) => { const k = keys.find((q) => RESULT[q] === s.label); return `<span><svg width="26" height="12" aria-hidden="true"><line x1="0" x2="26" y1="6" y2="6" stroke="${s.borderColor}" stroke-width="2" stroke-dasharray="${k ? DASHES[k].join(" ") : ""}"/>${k ? { rect: `<rect x="9" y="2" width="8" height="8" fill="${s.borderColor}"/>`, triangle: `<path d="M13 1 18 10H8Z" fill="${s.borderColor}"/>`, circle: `<circle cx="13" cy="6" r="4" fill="${s.borderColor}"/>` }[MARK[k]] : ""}</svg>${s.label}</span>`; }).join("")}</div><div class="canvas tall"><canvas id="dv-index" role="img" aria-label="Harga dan kinerja per saham, awal sama dengan 100"></canvas></div>
+      <p class="hint">Semua garis mulai dari 100 saat laporan ${rowName(first)} terbit, per saham. ${left.length ? `${left.join(" dan ")} tidak ditampilkan karena rugi, tidak sebanding, atau tidak ada di tahun awal. Ganti tahun awalnya di bawah. ` : ""}Garis kinerja di atas garis harga berarti harga tertinggal.</p>`;
+    sets.forEach((x) => { const k = keys.find((q) => RESULT[q] === x.label); if (k) x.borderDash = DASHES[k]; });
+    const o = timeOptions(from, to, (v) => nf(v, 0), (v) => nf(v), true), top = Math.max(...sets.flatMap((s) => s.data.map((q) => q.y)));
+    if (top > 600) { o.scales.y.max = 600; box.insertAdjacentHTML("beforeend", `<p class="hint">Garis di atas 600 terpotong supaya garis lain tetap terbaca.</p>`); }
+    add($("#dv-index"), o, sets);
+    return;
+  }
+  const part = (key, title, last) => `<div class="dv-part"><h3><i style="background:${LINE[key]}"></i>${title}</h3><div class="canvas ${last ? "last" : ""}"><canvas id="dv-${key}" role="img" aria-label="${title}"></canvas></div></div>`;
+  const show = keys.filter((k) => d.rows.some((r) => has(r[k]) && at(r) >= from));
+  box.innerHTML = part("price", view.adjusted && d.prices.adj ? "Harga saham, termasuk dividen" : "Harga saham", !show.length) + show.map((k, i) => part(k, RESULT[k], i === show.length - 1)).join("");
+  add($("#dv-price"), timeOptions(from, to, rp, (v) => nf(v), !show.length), [lineSet("price", "Harga", prices)]);
+  show.forEach((k, i) => {
+    const o = timeOptions(from, to, big, (v) => big(v, ""), i === show.length - 1);
+    o.scales.y.grid = { color: (c) => (c.tick.value === 0 ? MUTED : GRID) };
+    const rows = d.rows.filter((r) => has(r[k]) && at(r) >= from);
+    if (rows.every((r) => r[k] >= 0)) o.scales.y.beginAtZero = true;
+    add($(`#dv-${k}`), o, [lineSet(k, RESULT[k], rows.map((r) => ({ x: at(r), y: r[k], hollow: !r.year, note: rowName(r) })))]);
+  });
+}
+
+/** Where the profit went, year by year: only when the parts are known. */
+function bridgeBlock(d) {
+  if (!d.bridge.length) return "";
+  const lines = [["ebitda", "EBITDA operasi"], ["depreciation", "Penyusutan"], ["interest", "Bunga"], ["other", "Investasi, kurs, dan pos lain"], ["tax", "Pajak"], ["minority", "Bagian pemegang saham lain"], ["ni", "Laba bersih"]];
+  return `<details class="as-table"><summary>Dari EBITDA ke laba bersih</summary><div class="table-scroll"><table class="mini"><thead><tr><th></th>${d.bridge.map((b) => `<th>${b.year}</th>`).join("")}</tr></thead>
+    <tbody>${lines.map(([k, l]) => `<tr class="${k === "ebitda" || k === "ni" ? "sum" : ""}"><th scope="row">${l}</th>${d.bridge.map((b) => `<td class="${b[k] < 0 ? "down" : ""}">${big(b[k], "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    <p class="hint">Dalam rupiah. Pos lain adalah selisihnya, jadi kolomnya selalu pas dijumlahkan.</p></details>`;
+}
+
+/** Every step of the formula with this stock's own numbers, so a client can repeat it. */
+function stepsBlock(d, x) {
+  const keys = Object.keys(RESULT).filter((k) => x.k[k]), used = keys.filter((k) => x.k[k].weight), F = (v) => n2(v, 3);
+  const rows = keys.map((k) => { const m = x.k[k]; return `<tr><th scope="row">${RESULT[k]}</th><td>${perShare(m.start)}</td><td>${perShare(m.end)}${m.end_year ? ` <small>(${m.end_year})</small>` : ""}</td><td>${m.growth ? `${F(m.growth)}x` : DASH}</td><td>${m.weight ? pct(m.weight, 0) : "0%"}</td></tr>${m.why ? `<tr class="why-row"><td colspan="5">${RESULT[k]}: ${esc(m.why)}.</td></tr>` : ""}`; }).join("");
+  const step = (n, title, formula, result) => `<li><b>${n}. ${title}</b><code>${formula}</code><span>= ${result}</span></li>`;
+  const market = x.market_known ? `Median ${nf(state.long.all?.market?.[x.from]?.stocks || 0)} saham sejak laporan ${x.from}` : "Kurang dari 20 saham punya data sejauh ini, jadi pasar tidak disesuaikan";
+  return `<div class="table-scroll"><table class="mini"><thead><tr><th>Per saham</th><th>Awal (${x.from})</th><th>Sekarang</th><th>Tumbuh</th><th>Bobot</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <ol class="steps">
+      ${step(1, "Pertumbuhan kinerja (G)", used.map((k) => `${F(x.k[k].growth)}^${n2(x.k[k].weight, 3)}`).join(" × "), `${F(x.growth)}x`)}
+      ${step(2, "Harga teoretis, rasio valuasi tetap", `${rp(x.price0)} × ${F(x.growth)}`, rp(Math.round(x.theory)))}
+      ${step(3, "Penyesuaian pasar (M pangkat beta)", `${F(x.market)}^${n2(x.beta, 3)}`, `${F(x.market ** x.beta)}x`)}
+      <li class="note">${market}. M di bawah 1 berarti pasar kini membayar lebih murah untuk kinerja yang sama.</li>
+      ${step(4, "Harga yang diharapkan", `${rp(Math.round(x.theory))} × ${F(x.market ** x.beta)}`, rp(Math.round(x.expected)))}
+      ${step(5, "Selisih", `${rp(d.now.price)} / ${rp(Math.round(x.expected))} − 1`, signed(x.gap))}
+      ${step(6, "Gerak wajar", `volatilitas ${pct(x.vol)} × √${n2(x.years)} tahun`, n2(x.normal, 3))}
+      ${step(7, "Skor z", `ln(${rp(d.now.price)} / ${rp(Math.round(x.expected))}) / ${n2(x.normal, 3)}`, `${n2(x.z)}`)}
+    </ol>
+    <p class="hint">Harga awal adalah penutupan ${date(x.date0)}, 90 hari setelah tahun buku ${x.from}, saat laporannya sudah bisa dibaca. Pendapatan dan EBITDA hanya menghitung bagian milik pemegang saham. Skor di luar ±1 terjadi kebetulan sekitar 1 dari 3 kali, dan di luar ±2 sekitar 1 dari 20 kali.</p>`;
+}
+
+function trackNote(signal) {
+  const t = state.meta.divergence?.track, g = t?.groups?.[signal], half = g?.["26"], year = g?.["52"];
+  if (!half) return "";
+  const good = (b) => (signal === "behind" ? b > 0.55 : b < 0.45);
+  const proven = good(half.beat) && year && good(year.beat) && half.stocks >= 30;
+  return `<p class="warn"><b>${proven ? "Ada tanda, tetapi buktinya belum cukup." : "Belum terbukti sebagai sinyal."}</b> Sejak ${date(t.since)}, ${pct(half.beat, 0)} saham yang ${signal === "behind" ? "tertinggal" : "mendahului"} mengalahkan saham pada umumnya dalam 6 bulan berikutnya${year ? `, dan ${pct(year.beat, 0)} dalam setahun` : ""} (${half.cases} kasus dari ${half.stocks} saham). Kebetulan saja sekitar 50%. Hanya mencakup saham di daftar sekarang, tanpa dividen.</p>`;
+}
+
+function renderVerdict(d, view) {
+  const x = d.starts[view.start], el = $("#dv-result");
+  if (!x) { el.innerHTML = `<p class="hint">Rumusnya belum bisa dihitung: ${d.usd ? "kurs historisnya belum tersedia" : "belum ada tahun awal dengan harga, jumlah saham, dan kinerja yang lengkap"}.</p>`; return; }
+  const [title, text] = PATTERN[x.pattern];
+  const cell = (label, rate, extra) => `<div><dt>${label}</dt><dd class="${moveClass(rate)}">${signed(rate)}<small>${extra}</small></dd></div>`;
+  const ks = Object.keys(RESULT).filter((k) => x.k[k]);
+  el.innerHTML = `<div class="dv-head"><b class="${x.signal === "behind" ? "low" : x.signal === "ahead" ? "high" : ""}">${signalText(x)}</b><span>${title}</span></div>
+    <p>${text} Sejak laporan ${x.from} terbit, harga ${rp(d.now.price)} ${x.gap < 0 ? "berada" : "ada"} ${pct(Math.abs(x.gap), 0)} ${x.gap < 0 ? "di bawah" : "di atas"} harga yang diharapkan, ${rp(Math.round(x.expected))} (z ${n2(x.z, 1)}).</p>
+    <dl class="dv-stats">${cell("Harga", x.price_rate, "per tahun")}${ks.map((k) => { const m = x.k[k]; return has(m.rate) ? cell(RESULT[k], m.rate, `per tahun, naik ${m.rises} dari ${m.steps} kali`) : `<div><dt>${RESULT[k]}</dt><dd>${m.end <= 0 ? "Rugi" : m.start <= 0 ? "Dari rugi" : "Tidak sebanding"}<small>naik ${m.rises} dari ${m.steps} kali</small></dd></div>`; }).join("")}</dl>
+    ${x.years < 1 ? `<p class="hint">Rentang ini hanya ${nf(x.years * 12, 0)} bulan, jadi angka per tahunnya mudah membesar.</p>` : ""}
+    <details class="as-table" ${view.open ? "open" : ""} id="dv-steps"><summary>Langkah perhitungan</summary>${stepsBlock(d, x)}</details>${bridgeBlock(d)}${x.signal === "none" ? "" : trackNote(x.signal)}`;
+  $("#dv-steps").ontoggle = (e) => { view.open = e.target.open; };
+}
+
+/** Semicolons and decimal commas, so that Indonesian Excel opens it as a table. */
+function saveCSV(name, rows) {
+  const cell = (v) => (typeof v === "number" ? String(+v.toPrecision(12)).replace(".", ",") : `"${String(v ?? "").replace(/"/g, '""')}"`);
+  const url = URL.createObjectURL(new Blob([`\ufeffsep=;\r\n${rows.map((r) => r.map(cell).join(";")).join("\r\n")}`], { type: "text/csv" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function stockCSV(code, d) {
+  const out = [[`${code}: harga lawan kinerja`], ["Harga sekarang", d.now.price, d.now.date], [], ["Tahun", "Akhir periode", "Pendapatan", "EBITDA operasi", "Laba bersih", "Jumlah saham (setelah split)", "Bagian pemegang saham", "Sumber"]];
+  d.rows.forEach((r) => out.push([rowName(r), r.date, r.revenue, r.ebitda, r.ni, r.shares, r.own, d.sources[r.source]?.name || r.source]));
+  out.push([], ["Tahun awal", "Tanggal harga awal", "Harga awal", "Lama (tahun)", "G laba", "Bobot", "G EBITDA", "Bobot", "G pendapatan", "Bobot", "G gabungan", "Harga teoretis", "M pasar", "Beta", "Harga diharapkan", "Selisih", "Volatilitas", "Gerak wajar", "z", "Hasil", "Pola"]);
+  Object.values(d.starts).forEach((x) => out.push([x.from, x.date0, x.price0, x.years, ...["ni", "ebitda", "revenue"].flatMap((k) => [x.k[k]?.growth, x.k[k]?.weight || 0]), x.growth, x.theory, x.market, x.beta, x.expected, x.gap, x.vol, x.normal, x.z, signalText(x), PATTERN[x.pattern][0]]));
+  out.push([], ["Minggu", "Harga penutupan", "Termasuk dividen"]);
+  const p = d.prices;
+  p.close.forEach((c, i) => has(c) && out.push([p.dates ? p.dates[i] : addDays(p.start, 7 * i), c, p.adj?.[i]]));
+  saveCSV(`${code}-harga-lawan-kinerja.csv`, out);
+}
+
+const longFile = (name) => state.long[name] ? Promise.resolve(state.long[name])
+  : getJSON(`data/long/${name}.json?v=${encodeURIComponent(state.meta.built)}`).then((d) => (state.long[name] = d));
+
+async function divergencePanel(s) {
+  const el = $("#dv");
+  if (!el) return;
+  let d;
+  try { [d] = await Promise.all([longFile(s.code), longFile("all")]); } catch {
+    if ($("#dv") === el) el.innerHTML = `<h2>Harga lawan kinerja</h2><p class="hint">Data jangka panjangnya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`;
+    return;
+  }
+  if ($("#dv") !== el) return;      // the reader has already opened another stock
+  const span = (Date.parse(d.now.date) - (weeklyPrices(d)[0]?.x || 0)) / (365.25 * 864e5), firstYear = d.rows[0]?.year;
+  const view = { years: span > 5.5 ? 10 : 5, mode: "rupiah", adjusted: false, start: d.default, open: false, charts: [] };
+  const starts = Object.keys(d.starts), src = Object.values(d.sources);
+  el.innerHTML = `<div class="h-row"><h2>Harga lawan kinerja</h2><div class="seg" role="group" aria-label="Rentang grafik">${[1, 3, 5, 10].map((y) => `<button type="button" data-years="${y}">${y}T</button>`).join("")}</div></div>
+    <div class="dv-bar"><div class="seg" role="group" aria-label="Skala"><button type="button" data-mode="rupiah">Rupiah</button><button type="button" data-mode="index">Awal = 100</button></div>
+      ${d.prices.adj ? `<label class="tick-box"><input type="checkbox" id="dv-adj"> Harga termasuk dividen</label>` : ""}</div>
+    <div id="dv-charts"></div>
+    <p class="hint">Harga sejak ${date(new Date(weeklyPrices(d)[0].x).toISOString().slice(0, 10))}, kinerja sejak ${firstYear}. Titik kosong adalah 12 bulan terakhir.${span < 9.5 ? " Rentang 10 tahun terisi sejauh datanya ada." : ""}${d.usd ? " Laporan dalam dolar dihitung dengan kurs tiap akhir tahun." : ""} ${Object.values(d.breaks).map((b) => esc(b[1])).filter((t, i, a) => a.indexOf(t) === i).map((t) => `${t}.`).join(" ")}</p>
+    <h3 class="dv-title">Apakah ini divergensi?</h3>
+    ${starts.length ? `<label class="dv-start">Bandingkan sejak laporan <select id="dv-start">${starts.map((y) => `<option${+y === view.start ? " selected" : ""}>${y}</option>`).join("")}</select></label>` : ""}
+    <div id="dv-result"></div>
+    <div class="dv-foot"><button type="button" id="dv-csv">Unduh data dan hitungan (CSV)</button>
+    <p class="hint">Sumber: Yahoo Finance untuk harga dan laporan 2022 ke atas.${src.map((x) => ` <a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>${x.official ? "" : " (bukan sumber resmi)"}.`).join("")}</p></div>`;
+  const draw = () => {
+    el.querySelectorAll("[data-years]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.years === view.years));
+    el.querySelectorAll("[data-years]").forEach((b) => { b.disabled = view.mode === "index"; });
+    el.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === view.mode));
+    drawDivergence(d, view);
+  };
+  el.querySelectorAll("[data-years]").forEach((b) => { b.onclick = () => { view.years = +b.dataset.years; draw(); }; });
+  el.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => { view.mode = b.dataset.mode; draw(); }; });
+  if ($("#dv-adj")) $("#dv-adj").onchange = (e) => { view.adjusted = e.target.checked; draw(); };
+  if ($("#dv-start")) $("#dv-start").onchange = (e) => { view.start = +e.target.value; renderVerdict(d, view); if (view.mode === "index") draw(); };
+  $("#dv-csv").onclick = () => stockCSV(s.code, d);
+  draw();
+  renderVerdict(d, view);
+}
+
+/** The list of all stocks for one starting year. */
+async function renderDivergence() {
+  const el = $("#divergence");
+  let all;
+  try { all = await longFile("all"); } catch { el.innerHTML = `<h1 class="o-title">Divergensi</h1><p class="hint">Datanya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`; return; }
+  const years = Object.keys(all.years).filter((y) => all.market[y]);
+  if (!years.length) { el.innerHTML = `<h1 class="o-title">Divergensi</h1><p class="hint">Belum cukup saham dengan data lengkap.</p>`; return; }
+  const middle = years.reduce((a, y) => (Math.abs(all.years[y][0].years - 3) < Math.abs(all.years[a][0].years - 3) ? y : a), years.at(-1));
+  if (!years.includes(state.dvYear)) state.dvYear = middle;
+  const y = state.dvYear, list = all.years[y], m = all.market[y], name = Object.fromEntries(state.stocks.map((s) => [s.code, s.name]));
+  const order = (sign) => (a, b) => sign * (a.z - b.z);
+  const row = (x) => `<li><a href="#/${x.code}"><div class="o-head"><span><b>${x.code}</b> <small>${esc(name[x.code])}</small></span><b class="${x.z < 0 ? "low" : "high"}">z ${n2(x.z, 1)}</b></div>
+    <div class="o-foot"><span>${PATTERN[x.pattern][0]}</span><span>${x.gap < 0 ? `${pct(-x.gap, 0)} di bawah` : `${pct(x.gap, 0)} di atas`} harga yang diharapkan</span></div>
+    <div class="o-foot"><span>Harga ${signed(x.price_rate, 0)} per tahun</span><span>${Object.keys(RESULT).filter((k) => x.trend[k]).map((k) => `${{ revenue: "pendapatan", ebitda: "EBITDA", ni: "laba" }[k]} ${has(x.trend[k][1]) ? signed(x.trend[k][1], 0) : x.trend[k][0] === "down" ? "rugi/turun" : DASH}`).join(", ")}</span></div></a></li>`;
+  const block = (title, text, rows, closed) => { const body = rows.length ? `<ul class="odd-list">${rows.map(row).join("")}</ul>` : `<p class="hint none">Tidak ada saat ini.</p>`;
+    return closed ? `<details class="odd-block panel"><summary><h2>${title}</h2><b>${rows.length}</b></summary><p class="hint">${text}</p>${body}</details>` : `<section class="odd-block panel"><div class="h-row"><h2>${title}</h2><b class="total">${rows.length}</b></div><p class="hint">${text}</p>${body}</section>`; };
+  const quiet = list.filter((x) => x.signal === "none"), fell = ["profit_up", "below_ebitda", "holding", "lagging"];
+  el.innerHTML = `<h1 class="o-title">Apakah harga bergerak searah dengan kinerja?</h1>
+    <p class="o-intro">Kalau pasar menilai perusahaan sama seperti dulu, harganya seharusnya tumbuh secepat kinerja per sahamnya. Daftar ini menunjukkan saham yang menyimpang, setelah disesuaikan dengan pergerakan pasar.</p>
+    <label class="dv-start">Bandingkan sejak laporan <select id="dv-year">${years.map((v) => `<option${v === y ? " selected" : ""}>${v}</option>`).join("")}</select></label>
+    <p class="hint">Sejak laporan ${y}, saham pada umumnya kini dihargai ${m.factor < 1 ? `${pct(1 - m.factor, 0)} lebih murah` : `${pct(m.factor - 1, 0)} lebih mahal`} untuk kinerja yang sama (median ${m.stocks} saham). Perubahan itu sudah dikeluarkan dari hitungan.</p>
+    ${trackNote("behind")}
+    <div class="odd-grid">${block("Harga tertinggal dari kinerja", "Harga di bawah yang diharapkan, melewati gerak wajar, dan minimal dua ukuran kinerja sepakat.", list.filter((x) => x.signal === "behind").sort(order(1)))}
+      <div>${block("Harga mendahului kinerja", "Harga di atas yang diharapkan, melewati gerak wajar, dan minimal dua ukuran kinerja sepakat.", list.filter((x) => x.signal === "ahead").sort(order(-1)))}
+      ${block("Kinerja naik atau bertahan, harga tidak ikut", "Arahnya berlawanan, tetapi selisihnya masih dalam gerak wajar atau datanya belum cukup.", quiet.filter((x) => fell.includes(x.pattern)).sort(order(1)), true)}
+      ${block("Laba turun, harga naik", "Arahnya berlawanan, tetapi selisihnya masih dalam gerak wajar atau datanya belum cukup.", quiet.filter((x) => x.pattern === "price_only").sort(order(-1)), true)}</div></div>
+    <div class="dv-foot"><button type="button" id="dv-all">Unduh semua saham (CSV)</button><p class="hint">Isinya termasuk rasio tiap saham, jadi faktor pasar M bisa dihitung ulang: mediannya adalah ${n2(m.factor, 3)}.</p></div>`;
+  $("#dv-year").onchange = (e) => { state.dvYear = e.target.value; renderDivergence(); };
+  $("#dv-all").onclick = () => saveCSV(`divergensi-sejak-${y}.csv`, [["Kode", "Tanggal awal", "Harga awal", "Lama (tahun)", "G gabungan", "Harga teoretis", "Harga sekarang", "Rasio (sekarang / teoretis)", "M pasar", "Beta", "Harga diharapkan", "Selisih", "Volatilitas", "z", "Hasil", "Pola"],
+    ...[...list].sort((a, b) => a.code.localeCompare(b.code)).map((x) => [x.code, x.date0, x.price0, x.years, x.growth, x.theory, x.price1, x.ratio, m.factor, x.beta, x.expected, x.gap, x.vol, x.z, signalText(x), PATTERN[x.pattern][0]])]);
+}
+
+/* ================= 9. Start-up and navigation ================= */
 function route() {
   if (!state.meta) return;
   const code = decodeURIComponent(location.hash.replace(/^#\/?/, "")).toUpperCase();
   const stock = state.stocks.find((s) => s.code === code);
   const wasList = $("#detail").hidden;
-  const all = !stock && Boolean(code);   // #/all, and unknown codes, open the full list
+  const view = code === "" ? "odd" : code === "DIVERGENSI" ? "divergence" : "all";   // unknown codes open the full list
+  const all = view === "all";
   document.querySelectorAll(".views a").forEach((a) => {
-    const on = !stock && a.dataset.view === (all ? "all" : "odd");
+    const on = !stock && a.dataset.view === view;
     on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   });
   if (stock) {
     if (wasList) state.listScroll = scrollY;
-    $("#screener").hidden = $("#odd").hidden = true;
+    $("#screener").hidden = $("#odd").hidden = $("#divergence").hidden = true;
     $("#detail").hidden = false; // visible before drawing, so the charts can measure themselves
     renderDetail(stock);
     document.title = `${stock.code}: ${rp(stock.price)}, fair value ${rp(stock.valuation.fair_value)}`;
     scrollTo(0, 0);
   } else {
-    const list = all ? "#/all" : "#/";
+    const list = { all: "#/all", odd: "#/", divergence: "#/divergensi" }[view];
     if (list !== state.list) state.listScroll = 0;
     state.list = list;
     $("#detail").hidden = true;
     $("#screener").hidden = !all;
-    $("#odd").hidden = all;
-    all ? renderScreener() : renderOdd();
+    $("#odd").hidden = view !== "odd";
+    $("#divergence").hidden = view !== "divergence";
+    ({ all: renderScreener, odd: renderOdd, divergence: renderDivergence })[view]();
     document.title = "Nilai Wajar: Indonesian stock research";
     scrollTo(0, wasList ? 0 : state.listScroll);
   }

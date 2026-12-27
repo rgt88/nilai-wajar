@@ -41,7 +41,7 @@ jobs:
         run: |
           shopt -s nullglob
           keep=(".github/*" "data/*")
-          for f in tickers.json manual_data.json; do [ -f "$f" ] && keep+=("$f"); done
+          for f in tickers.json manual_data.json history_data.json; do [ -f "$f" ] && keep+=("$f"); done
           for z in nilai-wajar*.zip; do
             unzip -o -q "$z" -x "${keep[@]}"
             rm -f "$z"
@@ -86,6 +86,7 @@ jobs:
           mkdir -p _site/data
           cp -r index.html style.css app.js sw.js manifest.webmanifest icons vendor _site/
           cp data/stocks.json data/meta.json _site/data/
+          cp -r data/long _site/data/
 
       - uses: actions/upload-pages-artifact@v5
         with:

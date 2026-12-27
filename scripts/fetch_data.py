@@ -39,12 +39,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manual_data as manual
+import divergence
 import signals
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 TICKERS_FILE = ROOT / "tickers.json"
 CACHE_FILE = DATA / "cache.json"
+LONG_DIR = DATA / "long"           # one file per stock for its page; rebuilt on every run, not committed
 HISTORY_FILE = DATA / "history.json"
 WIB = timezone(timedelta(hours=7), "WIB")
 
@@ -366,19 +368,20 @@ def risk_stats(weekly, index_weekly):
 
 
 def fetch_market(yf):
-    """IHSG weekly closes (for beta) and the USD/IDR rate (for USD reporters)."""
-    index_weekly, fx = {}, None
+    """IHSG weekly closes (for beta), and the USD/IDR rate now and per week (for USD reporters)."""
+    index_weekly, fx, fx_weekly = {}, None, {}
     try:
         h = with_retry(lambda: yf.Ticker("^JKSE").history(period="5y", auto_adjust=False), "IHSG")
         index_weekly = to_weekly(h["Close"])
     except Exception as e:
         log(f"WARNING: IHSG history unavailable ({e}); using Yahoo or neutral betas")
     try:
-        h = with_retry(lambda: yf.Ticker("IDR=X").history(period="5d"), "USD/IDR")
+        h = with_retry(lambda: yf.Ticker("IDR=X").history(period="10y"), "USD/IDR")
         fx = num(h["Close"].dropna().iloc[-1])
+        fx_weekly = {d: round(v, 1) for d, v in to_weekly(h["Close"]).items() if v > 1000}
     except Exception as e:
         log(f"WARNING: USD/IDR unavailable ({e}); using the cached rate")
-    return index_weekly, fx
+    return index_weekly, fx, fx_weekly
 
 
 def fetch_ticker(yf, ticker, index_weekly):
@@ -386,12 +389,16 @@ def fetch_ticker(yf, ticker, index_weekly):
     t = yf.Ticker(ticker)
 
     def price_history():
-        h = t.history(period="5y", interval="1d", auto_adjust=False, actions=True)
+        h = t.history(period="10y", interval="1d", auto_adjust=False, actions=True)
         if h is None or h.empty or h["Close"].dropna().empty:
             raise RuntimeError("no price history returned")
         return h
 
-    hist = with_retry(price_history, f"{ticker} prices")
+    # Ten years for the long chart and the divergence formula; everything else keeps using five.
+    whole = with_retry(price_history, f"{ticker} prices")
+    adjusted = whole["Adj Close"] if "Adj Close" in whole else whole["Close"]
+    long = divergence.pack(to_weekly(whole["Close"]), to_weekly(adjusted))
+    hist = whole[whole.index >= whole.index[-1] - timedelta(days=1826)]
     close = hist["Close"].dropna()
 
     def optional(fn, label):
@@ -446,7 +453,7 @@ def fetch_ticker(yf, ticker, index_weekly):
         "latest": latest,
         "dividends": [[str(d)[:10], float(v)] for d, v in divs.items() if v > 0] if divs is not None else [],
         "splits": [[str(d)[:10], float(v)] for d, v in splits.items() if v > 0] if splits is not None else [],
-        "weekly": weekly,
+        "weekly": weekly, "long": long,
     }
 
 
@@ -464,11 +471,14 @@ def merge_with_cache(new, old):
             if a and b is not None and abs(b / a - 1) > 0.10:
                 changes.append([today, f"{y['year']} {'net income' if field == 'ni' else field}", b / a - 1])
     merged["restated"] = changes[-6:]
+    # Yahoo drops the oldest year every spring. Keep every year ever seen, so the history grows.
+    archive = {**(old.get("archive") or {}), **{str(y["year"]): y for y in old.get("annual", []) + new["annual"]}}
     for k, v in new.items():
         if isinstance(v, dict) and k == "ttm":
             merged[k] = {f: first(v.get(f), (old.get("ttm") or {}).get(f)) for f in v}
         elif v not in (None, [], {}):
             merged[k] = v
+    merged["archive"] = {k: v for k, v in archive.items() if int(k) < min(y["year"] for y in merged["annual"])}
     return merged
 
 
@@ -504,6 +514,7 @@ def refresh_prices(yf, tickers, cache):
         day = datetime.strptime(raw["price_date"], "%Y-%m-%d")
         friday = day + timedelta(days=(4 - day.weekday()) % 7)
         raw["weekly"][friday.strftime("%Y-%m-%d")] = price
+        divergence.put_price(raw.get("long"), friday.strftime("%Y-%m-%d"), price)
         raw["price_stale"] = False
     fxh = frame("IDR=X")
     fx = float(fxh["Close"].iloc[-1]) if fxh is not None and not fxh.empty else None
@@ -1473,7 +1484,11 @@ def business_trend(m):
             judge(a - b, 0.25, f"Bad loans rose from {a}% to {b}%", f"Bad loans fell from {a}% to {b}%")
     else:
         moved("Revenue", change(m["revenue"], last.get("revenue")), 0.05)
-        moved("EBITDA", change(m["ebitda"], last.get("ebitda")), 0.10)
+        # Yahoo's yearly EBITDA can include investment gains that its 12-month figure leaves out.
+        # The change only counts when the operating figure points the same way.
+        a, b = change(m["ebitda"], last.get("ebitda")), change(m["ebitda"], divergence.operating_ebitda(last))
+        if a is not None and b is not None and a * b > 0:
+            moved("EBITDA", min(a, b, key=abs), 0.10)
         cash, profit = m["ocf_ttm"], m["net_income"]
         # Developers book sales years after the cash arrives, so cash flow says little there.
         if cash is not None and m["model"] != "property":
@@ -1662,7 +1677,7 @@ def export_stock(m, raw, A, peers, leader, market_pe):
     return result
 
 
-def build_outputs(stocks, cache, usd_idr, A, accepted):
+def build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly):
     """Two passes: metrics for everyone first, because peers feed into each valuation."""
     metrics, failed = [], {}
     for cfg in stocks:
@@ -1686,6 +1701,12 @@ def build_outputs(stocks, cache, usd_idr, A, accepted):
             closes = [c for _, c in sorted(cache[m["ticker"]]["weekly"].items())]
             prices[m["ticker"]] = signals.price_view(closes, (m["yardsticks"].get("price") or {}).get("z"))
     price_market = median([p["score"] for p in prices.values() if p], 10)
+    compared, info = {}, {"market": {}, "track": None}
+    try:
+        compared, info["market"] = divergence.build(metrics, cache, history, fx_weekly, is_blocked)
+        info["track"] = divergence.track_record(compared, metrics)
+    except Exception as e:      # the rest of the app must keep updating
+        log(f"WARNING: divergence not calculated: {e!r}")
     out = []
     for m in metrics:
         t = m["ticker"]
@@ -1694,11 +1715,13 @@ def build_outputs(stocks, cache, usd_idr, A, accepted):
             cfg = next(c for c in stocks if c["ticker"] == t)
             stock["news"], stock["hsc"] = cfg.get("news"), cfg.get("hsc")
             stock["anomaly"] = localise(find_anomaly(m, cache[t], scores[t], market, prices.get(t), price_market, cfg))
+            d = compared.get(stock["code"])
+            stock["divergence"] = divergence.summary(d) if d else None
             out.append(stock)
         except Exception as e:
             failed[t] = f"scoring failed: {e}"
             log(f"ERROR {t}: scoring failed: {e!r}")
-    return out, failed, [r for m in metrics for r in m["manual_rejected"]]
+    return out, failed, [r for m in metrics for r in m["manual_rejected"]], compared, info
 
 
 def load_manual(stocks, cache, store):
@@ -1726,16 +1749,16 @@ def main():
     stocks, A = load_config()
     tickers = [s["ticker"] for s in stocks]
     store = read_json(CACHE_FILE, {})
-    cache, usd_idr = store.get("stocks", {}), store.get("usd_idr")
+    cache, usd_idr, fx_weekly = store.get("stocks", {}), store.get("usd_idr"), store.get("fx_weekly") or {}
     cache = {t: r for t, r in cache.items() if t in tickers}      # forget removed tickers
-    missing = [t for t in tickers if t not in cache]
+    missing = [t for t in tickers if not cache.get(t, {}).get("long")]      # new, or without 10 years of prices
     download_errors = {}
     fetched_ok = 0
 
     todo = tickers if args.mode == "full" else missing
     if args.mode == "prices":
         import yfinance as yf
-        have = [t for t in tickers if t in cache]
+        have = [t for t in tickers if t in cache and t not in missing]
         if have:
             try:
                 redo, fx = refresh_prices(yf, have, cache)
@@ -1753,8 +1776,8 @@ def main():
         todo.sort(key=lambda t: (t in cache, cache.get(t, {}).get("fetched_at", "")))
         log(f"Downloading {len(todo)} tickers")
         started, blocked = time.time(), 0
-        index_weekly, fx = fetch_market(yf)
-        usd_idr = fx or usd_idr
+        index_weekly, fx, fx_new = fetch_market(yf)
+        usd_idr, fx_weekly = fx or usd_idr, fx_new or fx_weekly
         for n, t in enumerate(todo, 1):
             # Stop early when Yahoo blocks us or time runs out. What was downloaded is still saved,
             # and the next run starts with the stocks that were skipped.
@@ -1782,7 +1805,8 @@ def main():
             time.sleep(args.pause)
 
     entries, accepted, rejected = load_manual(stocks, cache, store)
-    out, build_errors, corrections_rejected = build_outputs(stocks, cache, usd_idr, A, accepted)
+    history = divergence.load()
+    out, build_errors, corrections_rejected, compared, divergence_info = build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly)
     rejected += corrections_rejected
     if not out:
         sys.exit("No stock could be processed; existing files were left untouched.")
@@ -1792,7 +1816,12 @@ def main():
         mark = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "WARNING: "
         print(f"{mark}Manual figure not used: {r['entry']} {r['reason']}", flush=True)
     update_history(out, now.strftime("%Y-%m-%d"))
-    write_json(CACHE_FILE, {"usd_idr": usd_idr, "manual": entries, "stocks": cache})
+    write_json(CACHE_FILE, {"usd_idr": usd_idr, "fx_weekly": fx_weekly, "manual": entries, "stocks": cache})
+    LONG_DIR.mkdir(exist_ok=True)
+    if compared:
+        write_json(LONG_DIR / "all.json", divergence.table(compared, divergence_info["market"]))
+    for code, d in compared.items():
+        write_json(LONG_DIR / f"{code}.json", divergence.for_app(d, history["sources"]))
     write_json(DATA / "stocks.json", {"stocks": out})
     previous = read_json(DATA / "meta.json", {})
     try:
@@ -1817,7 +1846,7 @@ def main():
         "withheld": [s["code"] for s in out if s["withheld"]],
         "market_score": median([s["anomaly"]["score"] for s in out if s["anomaly"]], 10),
         "market_price_score": median([s["anomaly"]["price"]["score"] for s in out if s["anomaly"] and s["anomaly"]["price"]], 10),
-        "track_record": record,
+        "track_record": record, "divergence": divergence_info,
     })
     log(f"Done: {len(out)} stocks written, {len(download_errors) + len(build_errors)} with errors")
 

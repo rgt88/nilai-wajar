@@ -29,13 +29,16 @@
     </button>
   </header>
 
-  <nav class="views" aria-label="View"><a href="#/" data-view="odd">Anomalies</a><a href="#/all" data-view="all">All stocks</a></nav>
+  <nav class="views" aria-label="View"><a href="#/" data-view="odd">Anomalies</a><a href="#/divergensi" data-view="divergence">Divergensi</a><a href="#/all" data-view="all">All stocks</a></nav>
 
   <main>
     <div id="notice" class="notice" hidden></div>
 
     <!-- Stocks priced unlike their own habit -->
     <section id="odd" hidden></section>
+
+    <!-- Price against results -->
+    <section id="divergence" lang="id" hidden></section>
 
     <!-- Screener -->
     <section id="screener" hidden>

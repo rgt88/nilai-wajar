@@ -130,7 +130,7 @@ recreated honestly.
 1. Open `.github/workflows/update_data.yml` on GitHub, press the pencil, and paste the new version. Commit.
 2. Upload the new `nilai-wajar.zip` as before.
 
-Do them in this order. Your `tickers.json`, `manual_data.json` and saved history are kept.
+Do them in this order. Your `tickers.json`, `manual_data.json`, `history_data.json` and saved history are kept.
 
 ## Change the assumptions
 
@@ -162,6 +162,7 @@ Di aplikasi, ketuk judul kolom untuk mengurutkan dan melihat artinya. Daftar len
 | **% to median P/S** | Perubahan harga kalau rasio harga terhadap pendapatan kembali ke mediannya sejak 2023. Tidak berlaku untuk bank. |
 | **Price vs past** | Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi. |
 | **Fundamentals vs past** | Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya. |
+| **Price vs results** | Skor z divergensi, sejak laporan sekitar 3 tahun lalu. Minus berarti harga tertinggal dari kinerja, plus berarti mendahului. Di antara -1 dan +1 masih gerak wajar. |
 | **Business** | Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah. |
 | **Snowflake** | Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen. |
 | **Moat** | Keunggulan bersaing: No tidak terlihat, Narrow ada, Wide kuat. |
@@ -242,6 +243,14 @@ company makes a loss. Rough estimates are listed last and can be hidden with a f
 uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every
 stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
 
+**Divergensi (price against results).** Each stock page charts up to 10 years of price with revenue, operating EBITDA and net
+income, and works out whether the price has moved with them. The formula, a worked example and answers for clients are in
+[METODOLOGI.md](METODOLOGI.md) (Indonesian). The first run after installing it downloads 10 years of prices for every stock.
+
+Yahoo gives only four years of accounts. Older years come from `history_data.json`. To add a year, copy an existing row, give the
+amounts in full units, set `share_ratio` (number of shares divided by the number at the end of 2022, after splits) and name a
+source with a link. Rows without a source are refused. Yahoo's own figure wins when both have the year.
+
 ## Limits worth knowing
 
 - Yahoo Finance is free but unofficial. It can be late, wrong or blocked for a while. A stock that fails
@@ -267,6 +276,9 @@ stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
     tickers.json                        stock list and assumptions (edit this)
     manual_data.json                    figures you enter by hand (edit this)
     scripts/fetch_data.py               download, valuation, scores
+    history_data.json                   yearly figures before 2022, with sources
+    METODOLOGI.md                       the divergence formula, for clients
+    scripts/divergence.py               price against results: formula, patterns, past test
     scripts/signals.py                  price view, grouping rule and track record
     scripts/manual_data.py              checks on the manual figures
     .github/workflows/update_data.yml   schedule and publishing
