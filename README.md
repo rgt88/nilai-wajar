@@ -243,7 +243,12 @@ company makes a loss. Rough estimates are listed last and can be hidden with a f
 uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every
 stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
 
-**Divergensi (price against results).** Each stock page charts up to 10 years of price with revenue, operating EBITDA and net
+**EBITDA.** Operating profit plus depreciation, for every year and for the last 12 months, so they can be compared. Yahoo's
+quick 12-month EBITDA uses another definition (it leaves out leases) and its bank revenue is after provisions, so neither is compared with
+past years. For EV/EBITDA, debt and fair value, the EBITDA level is raised evenly in every period when that quick figure is higher,
+because Yahoo's statements often list only part of the depreciation.
+
+**Divergensi (price against results).** Each stock page starts with a table that compares every year with the year before. It also charts up to 10 years of price with revenue, operating EBITDA and net
 income, and works out whether the price has moved with them. The formula, a worked example and answers for clients are in
 [METODOLOGI.md](METODOLOGI.md) (Indonesian). The first run after installing it downloads 10 years of prices for every stock.
 

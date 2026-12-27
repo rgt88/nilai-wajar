@@ -40,8 +40,11 @@ ukuran tidak bisa dipakai, bobot sisanya dinaikkan secara proporsional.
 - **Sekarang:** harga terakhir dan kinerja 12 bulan terakhir.
 - **Per saham:** jumlah saham disesuaikan dengan stock split. Penerbitan saham baru membuat angka per saham turun.
 - **Pendapatan dan EBITDA** hanya menghitung bagian pemegang saham perusahaan, menurut porsi ekuitasnya.
-- **EBITDA operasi:** laba usaha ditambah penyusutan, tanpa untung atau rugi investasi. Kalau penyusutan tidak tersedia,
-  dipakai EBITDA dari Yahoo.
+- **EBITDA operasi:** laba usaha ditambah penyusutan, tanpa untung atau rugi investasi. Definisinya sama untuk semua tahun
+  dan untuk 12 bulan terakhir. Kalau penyusutannya tidak tersedia, EBITDA tidak dipakai. Kalau penyusutan dari Yahoo jelas keliru
+  (EBITDA jadi lebih dari 35% di atas EBITDA versi Yahoo), dipakai versi Yahoo untuk semua periode perusahaan itu.
+- **12 bulan terakhir** hanya dipakai kalau definisinya sama dengan angka tahunan. Kalau dua versi laba 12 bulan dari Yahoo
+  berbeda lebih dari 10%, laba dibandingkan sampai tahun penuh terakhir saja.
 - **Beta:** 0,67 × beta historis + 0,33, dibatasi 0,8 sampai 1,6. Beta historis dihitung terhadap IHSG.
 - **Volatilitas:** simpangan baku return mingguan 3 tahun × √52.
 - **Laporan dolar** dihitung dengan kurs pada akhir tiap periode.
@@ -79,20 +82,25 @@ Harga per 23 Desember 2026. M dihitung ulang setiap pembaruan, jadi angka di apl
 | Per saham | 2022 | Sekarang | Tumbuh | Bobot |
 |---|---|---|---|---|
 | Pendapatan | Rp 145,1 | Rp 253,8 | 1,750x | 41,7% |
-| EBITDA operasi | Rp 10,3 | Rp 18,8 (2025) | 1,819x | 58,3% |
+| EBITDA operasi | Rp 10,3 | Rp 26,3 | 2,551x | 58,3% |
 | Laba bersih | Rp 89,2 | Rp 1,6 | 0,018x | Tidak dipakai: di luar 0,5 sampai 2 kali biasanya |
 
-1. G = 1,750^0,417 × 1,819^0,583 = **1,790**
-2. P_teoretis = Rp 790 × 1,790 = **Rp 1.414**
-3. M^beta = 0,606^1,226 = **0,542**
-4. P_diharapkan = Rp 1.414 × 0,542 = **Rp 766**
-5. Selisih = 234 / 766 − 1 = **−69,4%**
+1. G = 1,750^0,417 × 2,551^0,583 = **2,180**
+2. P_teoretis = Rp 790 × 2,180 = **Rp 1.722**
+3. M^beta = 0,614^1,226 = **0,550**
+4. P_diharapkan = Rp 1.722 × 0,550 = **Rp 947**
+5. Selisih = 234 / 947 − 1 = **−75,3%**
 6. Gerak wajar = 55,5% × √3,73 = **1,073**
-7. z = ln(234 / 766) / 1,073 = **−1,11**
+7. z = ln(234 / 947) / 1,073 = **−1,30**
 
 Artinya: pendapatan dan EBITDA operasi per saham naik, tetapi harga turun lebih dalam daripada yang bisa dijelaskan pasar.
-Skornya baru sedikit melewati batas, jadi divergensinya ada tetapi tidak kuat. Kalau dibandingkan sejak laporan 2023, z-nya
-sekitar −1,0, jadi hasil ini peka terhadap tahun awal.
+Skornya belum mencapai −2, jadi divergensinya ada tetapi tidak kuat. Kalau dibandingkan sejak laporan 2023, z-nya sekitar −1,2.
+
+## Tabel tahun ke tahun
+
+Halaman saham juga membandingkan tiap tahun dengan tahun sebelumnya: harga akhir tahun, pendapatan, EBITDA, dan laba.
+**Berlawanan** berarti laba per saham dan harga bergerak ke arah berbeda, masing-masing minimal 5%. Tabel ini tidak memakai rumus di
+atas dan tidak disesuaikan dengan pasar. Harganya harga akhir tahun, sedangkan P_awal di rumus adalah harga 90 hari kemudian.
 
 ## Pertanyaan yang mungkin diajukan klien
 

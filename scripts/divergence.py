@@ -131,15 +131,15 @@ def load():
 
 
 def operating_ebitda(y):
-    """Operating profit + depreciation. Yahoo's own EBITDA sometimes contains investment gains."""
+    """Operating profit + depreciation, or None. Yahoo's own EBITDA sometimes contains investment gains."""
     if y.get("ebit") is not None and y.get("depreciation") is not None:
         return y["ebit"] + abs(y["depreciation"])
-    return y.get("ebitda")
+    return None
 
 
 def bridge(y):
     """From operating EBITDA to net income. "other" is the rest: investments, associates, currency, one-offs."""
-    if y.get("ebit") is None or y.get("depreciation") is None or y.get("ni") is None:
+    if y.get("ebit") is None or y.get("depreciation") is None or y.get("ni") is None or not y.get("operating", True):
         return None
     total = y["ni_total"] if y.get("ni_total") is not None else y["ni"]
     dep, interest, tax = abs(y["depreciation"]), abs(y.get("interest") or 0), y.get("tax") or 0
@@ -170,7 +170,7 @@ def series(m, raw, history, fx_weekly):
             k = 1 if year in known else m["fx"]
             end = y["date"]
             row = {f: y[f] * k if y.get(f) is not None else None for f in ("revenue", "ni")}
-            e = operating_ebitda(y)
+            e = y.get("ebitda_plain") if year in known else operating_ebitda(y)      # known years: see choose_ebitda
             row["ebitda"] = None if bank or e is None else e * k
             total = y.get("equity_total") or (y["equity"] + (y.get("minority") or 0))
             row["own"] = min(1, y["equity"] / total) if pos(y["equity"]) and pos(total) else None
@@ -185,15 +185,21 @@ def series(m, raw, history, fx_weekly):
             for f in FIELDS:
                 row[f] = row[f] * rate if row[f] is not None else None
         rows.append({"year": year, "date": end, "fx_known": rate is not None, **row})
+    # EBITDA from another source counts only when the recent years follow the same definition.
+    if known and not any(y.get("ebitda_plain") is not None and y.get("operating") for y in m["years"][-2:]):
+        for r in rows:
+            if r["year"] not in known:
+                r["ebitda"] = None
     first_own = next((r["own"] for r in rows if r["own"]), 1.0)
     for r in rows:
         r["own"] = r["own"] or first_own
     last = m["years"][-1]
-    if m["balance_date"] and m["balance_date"] > last["date"]:
-        same = last.get("ebitda") and operating_ebitda(last) and abs(last["ebitda"] / operating_ebitda(last) - 1) <= 0.25
-        rows.append({"year": None, "date": m["balance_date"], "fx_known": True, "revenue": m["revenue"], "ni": m["net_income"],
-                     # When Yahoo's two EBITDA definitions differ a lot, the 12-month figure cannot be compared.
-                     "ebitda": m["ebitda"] if not bank and same else None,
+    same = m["same"]
+    until = same.get("date") or m["balance_date"]
+    if same and until and until > last["date"]:
+        # Only figures defined like the yearly ones; a missing one ends at the last full year.
+        rows.append({"year": None, "date": until, "fx_known": True, "revenue": same.get("revenue"), "ni": same.get("ni"),
+                     "ebitda": None if bank else same.get("ebitda"),
                      "own": min(1, m["equity"] / m["equity_total"]) if pos(m["equity"]) and pos(m["equity_total"]) else 1.0,
                      "shares": m["shares"], "source": "Yahoo"})
     return rows
@@ -232,10 +238,11 @@ def measure(rows, i, prices, now, breaks, bank):
     if years < 0.5:
         return None
     out = {"from": start["year"], "date0": first[0], "price0": first[1], "years": years, "k": {}}
+    full = max(x for x in range(len(rows)) if rows[x]["year"])      # the last full year
     for f in (("ni", "revenue") if bank else ("ni", "ebitda", "revenue")):
         # The end is the last 12 months, or the last full year when that is not comparable.
         j = next((x for x in range(len(rows) - 1, i, -1) if rows[x][f] is not None), None)
-        a, b = per_share(start, f), per_share(rows[j], f) if j else None
+        a, b = per_share(start, f), per_share(rows[j], f) if j and j >= full else None
         if a is None or b is None:
             continue
         x = {"start": a, "end": b, "end_year": rows[j]["year"], "growth": b / a if a > 0 and b > 0 else None, "why": None}

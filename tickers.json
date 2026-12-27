@@ -78,7 +78,7 @@
     {"ticker": "INET.JK", "name": "Sinergi Inti Andalan Prima", "model": "tech"},
     {"ticker": "INKP.JK", "name": "Indah Kiat Pulp & Paper"},
     {"ticker": "INTP.JK", "name": "Indocement Tunggal Prakarsa"},
-    {"ticker": "ISAT.JK", "name": "Indosat Ooredoo Hutchison"},
+    {"ticker": "ISAT.JK", "name": "Indosat Ooredoo Hutchison", "news": {"kind": "reason", "text": "Nine-month profit rose 37%, helped by a one-time gain from the FiberCo deal. Third-quarter profit was 78% below the second quarter. The P/E therefore looks lower than it will without that gain.", "date": "2026-12-27", "urls": ["https://financialfilings.com/filings/pt-indosat-tbk/interim-quarterly-report/2026/74813758/"]}},
     {"ticker": "ITMG.JK", "name": "Indo Tambangraya Megah"},
     {"ticker": "JPFA.JK", "name": "Japfa Comfeed Indonesia"},
     {"ticker": "JSMR.JK", "name": "Jasa Marga"},

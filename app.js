@@ -998,6 +998,55 @@ function drawDivergence(d, view) {
   });
 }
 
+/** Each year against the year before: the price on the last trading week of the year, and the results of that year. */
+function yearByYear(d) {
+  const prices = weeklyPrices(d), t = (iso) => Date.parse(`${iso}T00:00:00Z`);
+  const close = (r) => { if (!r.year) return d.now.price; const p = prices.filter((q) => q.x <= t(r.date)).at(-1); return p && t(r.date) - p.x <= 14 * 864e5 ? p.y : null; };
+  return d.rows.map((r, i) => {
+    const before = d.rows[i - 1], prev = before && (!r.year || r.year === before.year + 1) ? before : null, out = { r, price: close(r), change: {}, why: {} };
+    const p0 = prev && close(prev);
+    out.change.price = has(out.price) && p0 ? out.price / p0 - 1 : null;
+    ["revenue", "ebitda", "ni"].forEach((k) => {
+      const a = prev?.[k], b = r[k], limit = d.breaks[k]?.[0];
+      if (!has(a) || !has(b)) return;
+      if (limit && prev.year < limit && (!r.year || r.year >= limit)) out.why[k] = DASH;
+      else if (b <= 0) out.why[k] = "rugi";
+      else if (a <= 0) out.why[k] = "dari rugi";
+      else out.change[k] = b / a - 1;
+    });
+    // Direction of profit per share, because new shares can raise the total while each share earns less.
+    out.shares = prev?.shares && r.shares ? r.shares / prev.shares - 1 : 0;
+    const each = has(out.change.ni) ? (1 + out.change.ni) / (1 + out.shares) - 1 : null;
+    out.each = each;
+    const way = (v) => { const p = Math.round(v * 100); return p >= 5 ? "naik" : p <= -5 ? "turun" : "hampir tetap"; };   // rounded as shown
+    out.ni = has(each) ? way(each) : has(prev?.ni) && has(r.ni) && out.why.ni !== DASH ? (r.ni > prev.ni ? "naik" : "turun") : null;
+    out.px = has(out.change.price) ? way(out.change.price) : null;
+    out.opposite = (out.ni === "naik" && out.px === "turun") || (out.ni === "turun" && out.px === "naik");
+    return out;
+  });
+}
+
+function yearTable(d, all) {
+  const list = yearByYear(d).filter((x) => has(x.price) || ["revenue", "ebitda", "ni"].some((k) => has(x.r[k]))).reverse(), keys = d.bank ? ["revenue", "ni"] : ["revenue", "ebitda", "ni"];
+  const rows = all ? list : list.slice(0, 6), known = list.filter((x) => x.ni && x.px), against = known.filter((x) => x.opposite);
+  const move = (x, k) => (has(x.change[k]) ? `<small class="${moveClass(+x.change[k].toFixed(2))}">${signed(x.change[k], 0)}</small>` : x.why[k] ? `<small>${x.why[k]}</small>` : "");
+  const until = (r) => new Date(`${r.date}T00:00:00Z`).toLocaleDateString("id-ID", { month: "short", year: "numeric", timeZone: "UTC" });
+  const line = (x) => {
+    const t = [];
+    if (x.ni && x.px) t.push(`${x.opposite ? `<b class="against">Berlawanan:</b> laba` : x.ni === x.px ? "<b>Searah:</b> laba" : "Laba"}${Math.abs(x.shares) > 0.02 ? " per saham" : ""} ${x.ni}, harga ${x.px}.`);
+    if (Math.abs(x.shares) > 0.02) t.push(`Jumlah saham ${x.shares > 0 ? "bertambah" : "berkurang"} ${pct(Math.abs(x.shares), 0)}${has(x.each) ? `, jadi laba per saham ${signed(x.each, 0)}` : ""}.`);
+    const other = keys.filter((k) => x.why[k] === DASH).map((k) => ({ revenue: "pendapatan", ebitda: "EBITDA", ni: "laba" }[k]));
+    if (other.length) t.push(`Cara menghitung ${other.join(" dan ")} berubah, jadi tidak dibandingkan.`);
+    return t.length ? `<tr class="way"><td colspan="${keys.length + 2}">${t.join(" ")}</td></tr>` : "";
+  };
+  const now = list.find((x) => !x.r.year);
+  return `<p class="dv-say">${now?.ni && now.px ? `Tahun ini laba ${now.ni}, harga ${now.px}. ` : ""}${known.length ? `Dari ${known.length} tahun yang bisa dibandingkan, laba dan harga <b>berlawanan arah ${against.length} kali</b>.` : ""}</p>
+    <div class="table-scroll"><table class="years"><thead><tr><th>Tahun</th><th>Harga</th>${keys.map((k) => `<th>${{ revenue: "Pendapatan", ebitda: "EBITDA", ni: "Laba" }[k]}</th>`).join("")}</tr></thead>
+    ${rows.map((x) => `<tbody><tr><th scope="row">${x.r.year || "Kini"}</th><td>${has(x.price) ? nf(x.price, 0) : DASH}${move(x, "price")}</td>${keys.map((k) => `<td>${big(x.r[k], "")}${move(x, k)}</td>`).join("")}</tr>${line(x)}</tbody>`).join("")}</table></div>
+    ${list.length > rows.length ? `<button type="button" class="more" id="dv-all-years">Tampilkan semua ${list.length} baris</button>` : ""}
+    <p class="hint">Persen = perubahan dari tahun sebelumnya, yaitu baris di bawahnya. Harga dalam rupiah pada akhir tahun.${now ? ` Kini = harga ${date(d.now.date)} dan kinerja 12 bulan sampai ${until(now.r)}, dibandingkan dengan ${list[1]?.r.year ?? "tahun lalu"}.` : ""} Perubahan di bawah 5% disebut hampir tetap.</p>`;
+}
+
 /** Where the profit went, year by year: only when the parts are known. */
 function bridgeBlock(d) {
   if (!d.bridge.length) return "";
@@ -1038,13 +1087,16 @@ function trackNote(signal) {
 function renderVerdict(d, view) {
   const x = d.starts[view.start], el = $("#dv-result");
   if (!x) { el.innerHTML = `<p class="hint">Rumusnya belum bisa dihitung: ${d.usd ? "kurs historisnya belum tersedia" : "belum ada tahun awal dengan harga, jumlah saham, dan kinerja yang lengkap"}.</p>`; return; }
-  const [title, text] = PATTERN[x.pattern];
-  const cell = (label, rate, extra) => `<div><dt>${label}</dt><dd class="${moveClass(rate)}">${signed(rate)}<small>${extra}</small></dd></div>`;
-  const ks = Object.keys(RESULT).filter((k) => x.k[k]);
-  el.innerHTML = `<div class="dv-head"><b class="${x.signal === "behind" ? "low" : x.signal === "ahead" ? "high" : ""}">${signalText(x)}</b><span>${title}</span></div>
-    <p>${text} Sejak laporan ${x.from} terbit, harga ${rp(d.now.price)} ${x.gap < 0 ? "berada" : "ada"} ${pct(Math.abs(x.gap), 0)} ${x.gap < 0 ? "di bawah" : "di atas"} harga yang diharapkan, ${rp(Math.round(x.expected))} (z ${n2(x.z, 1)}).</p>
-    <dl class="dv-stats">${cell("Harga", x.price_rate, "per tahun")}${ks.map((k) => { const m = x.k[k]; return has(m.rate) ? cell(RESULT[k], m.rate, `per tahun, naik ${m.rises} dari ${m.steps} kali`) : `<div><dt>${RESULT[k]}</dt><dd>${m.end <= 0 ? "Rugi" : m.start <= 0 ? "Dari rugi" : "Tidak sebanding"}<small>naik ${m.rises} dari ${m.steps} kali</small></dd></div>`; }).join("")}</dl>
-    ${x.years < 1 ? `<p class="hint">Rentang ini hanya ${nf(x.years * 12, 0)} bulan, jadi angka per tahunnya mudah membesar.</p>` : ""}
+  const [title] = PATTERN[x.pattern], over = x.price_rate !== undefined ? d.now.price / x.price0 - 1 : null;
+  const cell = (label, change, from, to) => `<div><dt>${label}</dt><dd class="${moveClass(change)}">${signed(change, 0)}<small>${from} ke ${to}</small></dd></div>`;
+  const ks = Object.keys(RESULT).filter((k) => x.k[k]), size = pct(Math.abs(x.gap), 0), side = x.gap < 0 ? "lebih rendah" : "lebih tinggi";
+  const why = x.signal !== "none" ? `Selisih ini melewati gerak wajar saham ini (skor ${n2(x.z, 1)}, wajarnya antara -1 dan 1).`
+    : x.measures < 2 ? "Ukuran kinerjanya kurang dari dua, jadi belum bisa disimpulkan."
+      : !x.agree && Math.abs(x.z) >= 1 ? "Ukuran kinerjanya tidak sepakat, jadi belum bisa disimpulkan."
+        : `Selisih sebesar itu masih biasa untuk saham yang harganya bergerak ${pct(x.vol, 0)} setahun (skor ${n2(x.z, 1)}, wajarnya antara -1 dan 1).`;
+  el.innerHTML = `<dl class="dv-stats">${cell("Harga", over, rp(x.price0), rp(d.now.price))}${ks.map((k) => { const m = x.k[k]; return has(m.growth) ? cell(`${RESULT[k]} per saham`, m.growth - 1, perShare(m.start), perShare(m.end)) : `<div><dt>${RESULT[k]} per saham</dt><dd>${m.end <= 0 ? "Rugi" : m.start <= 0 ? "Dari rugi" : "Tidak sebanding"}<small>${perShare(m.start)} ke ${perShare(m.end)}</small></dd></div>`; }).join("")}</dl>
+    <div class="dv-head"><b class="${x.signal === "behind" ? "low" : x.signal === "ahead" ? "high" : ""}">${signalText(x)}</b><span>${title}</span></div>
+    <p>Kalau harga mengikuti kinerja dan gerak pasar, seharusnya sekitar <b>${rp(Math.round(x.expected))}</b>. Harganya kini ${rp(d.now.price)}, ${size} ${side}. ${why}</p>
     <details class="as-table" ${view.open ? "open" : ""} id="dv-steps"><summary>Langkah perhitungan</summary>${stepsBlock(d, x)}</details>${bridgeBlock(d)}${x.signal === "none" ? "" : trackNote(x.signal)}`;
   $("#dv-steps").ontoggle = (e) => { view.open = e.target.open; };
 }
@@ -1083,13 +1135,17 @@ async function divergencePanel(s) {
   const span = (Date.parse(d.now.date) - (weeklyPrices(d)[0]?.x || 0)) / (365.25 * 864e5), firstYear = d.rows[0]?.year;
   const view = { years: span > 5.5 ? 10 : 5, mode: "rupiah", adjusted: false, start: d.default, since: null, open: false, charts: [] };
   const starts = Object.keys(d.starts), src = Object.values(d.sources);
-  el.innerHTML = `<div class="h-row"><h2>Harga lawan kinerja</h2><div class="seg" role="group" aria-label="Rentang grafik">${[1, 3, 5, 10].map((y) => `<button type="button" data-years="${y}">${y}T</button>`).join("")}</div></div>
+  el.innerHTML = `<h2>Harga lawan kinerja</h2>
+    <h3 class="dv-title">Tahun ke tahun</h3>
+    <div id="dv-years"></div>
+    <div class="h-row dv-title"><h3>Grafik</h3><div class="seg" role="group" aria-label="Rentang grafik">${[1, 3, 5, 10].map((y) => `<button type="button" data-years="${y}">${y}T</button>`).join("")}</div></div>
     <div class="dv-bar"><div class="seg" role="group" aria-label="Skala"><button type="button" data-mode="rupiah">Rupiah</button><button type="button" data-mode="index">Awal = 100</button></div>
       ${d.prices.adj ? `<label class="tick-box"><input type="checkbox" id="dv-adj"> Harga termasuk dividen</label>` : ""}</div>
     <div id="dv-charts"></div>
     <p class="hint">Harga sejak ${date(new Date(weeklyPrices(d)[0].x).toISOString().slice(0, 10))}, kinerja sejak ${firstYear}. Titik kosong adalah 12 bulan terakhir.${span < 9.5 ? " Rentang 10 tahun terisi sejauh datanya ada." : ""}${d.usd ? " Laporan dalam dolar dihitung dengan kurs tiap akhir tahun." : ""} ${Object.values(d.breaks).map((b) => esc(b[1])).filter((t, i, a) => a.indexOf(t) === i).map((t) => `${t}.`).join(" ")}</p>
-    <h3 class="dv-title">Apakah ini divergensi?</h3>
-    ${starts.length ? `<label class="dv-start">Bandingkan sejak laporan <select id="dv-start">${starts.map((y) => `<option${+y === view.start ? " selected" : ""}>${y}</option>`).join("")}</select></label>` : ""}
+    <h3 class="dv-title">Dulu lawan sekarang</h3>
+    <p class="dv-say">Bagian ini hanya membandingkan dua titik: satu tahun awal dan hari ini. Naik turun di antaranya ada di tabel di atas.</p>
+    ${starts.length ? `<label class="dv-start">Tahun awal <select id="dv-start">${starts.map((y) => `<option value="${y}"${+y === view.start ? " selected" : ""}>Laporan ${y}</option>`).join("")}</select></label>` : ""}
     <div id="dv-result"></div>
     <div class="dv-foot"><button type="button" id="dv-csv">Unduh data dan hitungan (CSV)</button>
     <p class="hint">Sumber: Yahoo Finance untuk harga dan laporan 2022 ke atas.${src.map((x) => ` <a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>${x.official ? "" : " (bukan sumber resmi)"}.`).join("")}</p></div>`;
@@ -1103,6 +1159,8 @@ async function divergencePanel(s) {
   if ($("#dv-adj")) $("#dv-adj").onchange = (e) => { view.adjusted = e.target.checked; draw(); };
   if ($("#dv-start")) $("#dv-start").onchange = (e) => { view.start = view.since = +e.target.value; renderVerdict(d, view); if (view.mode === "index") draw(); };
   $("#dv-csv").onclick = () => stockCSV(s.code, d);
+  const years = (all) => { $("#dv-years").innerHTML = yearTable(d, all); if ($("#dv-all-years")) $("#dv-all-years").onclick = () => years(true); };
+  years(false);
   draw();
   renderVerdict(d, view);
 }

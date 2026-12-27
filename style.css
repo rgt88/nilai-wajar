@@ -388,3 +388,16 @@ td small { display: block; }
 @media (max-width: 480px) { .dv .mini { font-size: 12px; } .dv .mini th, .dv .mini td { padding-right: 6px; } .dv .why-row td { max-width: 300px; } }
 .dv .h-row { flex-wrap: wrap; gap: 8px 16px; }
 @media (max-width: 480px) { .dv > .h-row h2 { flex: 1 1 100%; } }
+
+/* Year by year: one block per year, the direction in words under the numbers */
+.dv-title h3 { margin: 0; }
+.dv-say { margin: 4px 0 10px; }
+.years { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.years th, .years td { text-align: right; vertical-align: top; padding: 10px 0 2px 6px; font-weight: 500; white-space: nowrap; }
+.years th:first-child { text-align: left; padding-left: 0; font-weight: 700; }
+.years thead th { font-size: 13px; color: var(--muted); font-weight: 500; padding-top: 0; }
+.years small { display: block; } .years small.up { color: var(--up); } .years small.down { color: var(--down); }
+.years tbody { border-top: 1px solid var(--line); }
+.years .way td { text-align: left; white-space: normal; padding: 2px 0 10px; font-size: 14px; font-weight: 400; color: var(--muted); }
+.years .way b { color: var(--text); font-weight: 600; } .years .way b.against { color: var(--brass); }
+.more { width: 100%; min-height: 44px; margin-top: 6px; background: var(--raised); border: 0; border-radius: 6px; font-weight: 600; }
