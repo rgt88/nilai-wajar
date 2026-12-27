@@ -163,6 +163,7 @@ Di aplikasi, ketuk judul kolom untuk mengurutkan dan melihat artinya. Daftar len
 | **Price vs past** | Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi. |
 | **Fundamentals vs past** | Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya. |
 | **Price vs results** | Skor z divergensi, sejak laporan sekitar 3 tahun lalu. Minus berarti harga tertinggal dari kinerja, plus berarti mendahului. Di antara -1 dan +1 masih gerak wajar. |
+| **Layak?** | Hasil lima pertanyaan: untung nyata, untung cukup, harga masuk akal, tahan kondisi buruk, dan kinerja bertahan. Ini saringan untuk memilih apa yang dikaji, bukan saran beli. |
 | **Uji kas** | Apakah laba didukung uang tunai: penerimaan pelanggan, kas operasi, dividen, pajak, bunga, piutang, dan aset yang sulit dicek. Kurang berarti laba jauh di atas kasnya, bukan bukti manipulasi. Tidak berlaku untuk bank. |
 | **Business** | Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah. |
 | **Snowflake** | Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen. |
@@ -243,6 +244,11 @@ company makes a loss. Rough estimates are listed last and can be hidden with a f
 **Stars.** The bands are 0.75 / 0.90 / 1.10 / 1.25 at medium uncertainty. They are narrower at low
 uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every
 stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
+
+**Layak dibeli? (worth a serious look?).** Five questions, answered in order: is the profit real, is it more than the cost of equity, is the
+price fair against government bonds, can the company survive a bad year, and is it holding up. The rules and limits are at the top of
+`scripts/decision.py`. Every update replays them on past Aprils and shows the result, good or bad, on the page. It is a filter for
+choosing what to study, never a recommendation to buy.
 
 **Uji kas (is the profit backed by cash?).** Seven checks per company, over all full years Yahoo has: cash received from customers
 against revenue, operating cash against profit, dividends against free cash flow, tax paid against pre-tax profit, interest earned on

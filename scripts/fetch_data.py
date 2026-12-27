@@ -40,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manual_data as manual
 import cash_test
+import decision
 import divergence
 import signals
 
@@ -1769,6 +1770,11 @@ def build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly):
         info["track"] = divergence.track_record(compared, metrics)
     except Exception as e:      # the rest of the app must keep updating
         log(f"WARNING: divergence not calculated: {e!r}")
+    try:
+        info["decision"] = decision.track_record([m for m in metrics if not is_blocked(m)], cache, A["risk_free_rate"],
+                                                 max(m["price_date"] for m in metrics))
+    except Exception as e:
+        log(f"WARNING: decision track record not calculated: {e!r}")
     out = []
     for m in metrics:
         t = m["ticker"]
@@ -1784,6 +1790,11 @@ def build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly):
             except Exception as e:      # one odd statement must not hide the stock
                 log(f"WARNING: {t}: cash test not calculated: {e!r}")
                 test = None
+            try:
+                stock["decision"] = None if is_blocked(m) else decision.assess(m, A["risk_free_rate"])
+            except Exception as e:
+                log(f"WARNING: {t}: decision questions not answered: {e!r}")
+                stock["decision"] = None
             stock["cash"] = {"label": test["label"], **test["count"]} if test else None
             if d:
                 d["cash"] = test

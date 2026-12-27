@@ -174,6 +174,7 @@ const COLUMNS = [
   { key: "pz", label: "Price vs past", get: (s) => s.anomaly?.price?.score, low: true, cell: (s) => sdText(s.anomaly?.price?.score) },
   { key: "z", label: "Fundamentals vs past", get: (s) => s.anomaly?.score, low: true, cell: (s) => sdText(s.anomaly?.score) },
   { key: "dv", label: "Price vs results", get: (s) => s.divergence?.z, low: true, cell: (s) => (s.divergence ? `<span class="${s.divergence.signal === "behind" ? "low" : s.divergence.signal === "ahead" ? "high" : ""}">${n2(s.divergence.z, 1)}</span><small>since ${s.divergence.from}</small>` : DASH) },
+  { key: "layak", label: "Layak?", get: (s) => (s.decision ? { study: 6, falling: 5, pricey: 4, reason: 3, no: 2, unproven: 1 }[s.decision.verdict] : null), cell: (s) => (s.decision ? `${{ study: "Kaji serius", falling: "Sedang turun", pricey: "Belum murah", reason: "Ada kelemahan", no: "Belum cukup", unproven: "Belum terbukti", unknown: DASH }[s.decision.verdict]}<small>${s.decision.yes} dari 5 lolos</small>` : DASH) },
   { key: "cash", label: "Uji kas", get: (s) => (s.cash && s.cash.label !== "unknown" ? { backed: 200, look: 100, off: 0 }[s.cash.label] + s.cash.ok / s.cash.of : null), cell: (s) => (s.cash ? `<span class="${{ backed: "up", off: "down" }[s.cash.label] || ""}">${{ backed: "Didukung", look: "Perlu cek", off: "Kurang", unknown: DASH }[s.cash.label]}</span><small>${s.cash.ok} dari ${s.cash.of} cocok</small>` : DASH) },
   { key: "biz", label: "Business", get: (s) => ({ Improving: 3, Steady: 2, Mixed: 1, Weakening: 0 })[s.anomaly?.business], cell: (s) => s.anomaly?.business || DASH },
   { key: "score", label: "Snowflake", get: (s) => (s.withheld ? null : s.snowflake.total), cell: (s) => (s.withheld ? DASH : `${s.snowflake.total}/30`) },
@@ -229,6 +230,7 @@ const COLUMN_HELP = {
   "pz": "Posisi harga dibanding masa lalunya, dalam SD. 0 berarti seperti biasa, minus berarti di bawah kebiasaan, dan lewat ±2 jarang terjadi.",
   "z": "Posisi valuasi (harga dibanding laba, aset, dan penjualan) terhadap kebiasaannya, dalam SD. Minus berarti lebih murah dari biasanya.",
   "dv": "Skor z divergensi, sejak laporan sekitar 3 tahun lalu. Minus berarti harga tertinggal dari kinerja, plus berarti mendahului. Di antara -1 dan +1 masih gerak wajar.",
+  "layak": "Hasil lima pertanyaan: untung nyata, untung cukup, harga masuk akal, tahan kondisi buruk, dan kinerja bertahan. Ini saringan untuk memilih apa yang dikaji, bukan saran beli.",
   "cash": "Apakah laba didukung uang tunai: penerimaan pelanggan, kas operasi, dividen, pajak, bunga, piutang, dan aset yang sulit dicek. Kurang berarti laba jauh di atas kasnya, bukan bukti manipulasi. Tidak berlaku untuk bank.",
   "biz": "Arah bisnis: Improving membaik, Steady stabil, Mixed campuran, Weakening melemah.",
   "score": "Jumlah syarat yang lolos dari 30: nilai, prospek, kinerja, kesehatan keuangan, dan dividen.",
@@ -646,7 +648,7 @@ function renderDetail(s) {
   const dividendSeries = [{ label: "Dividend a share", data: s.dividends.map(([, v]) => v), color: AQUA }];
 
   el.innerHTML = `
-    <div class="d-nav"><a href="${state.list}">← ${{ "#/all": "All stocks", "#/divergensi": "Divergensi" }[state.list] || "Anomalies"}</a>
+    <div class="d-nav"><a href="${state.list}">← ${{ "#/all": "All stocks", "#/divergensi": "Divergensi", "#/layak": "Layak" }[state.list] || "Anomalies"}</a>
       <button type="button" id="watch" aria-pressed="${watching}">${watching ? "Watching" : "Watch"}</button></div>
     <header class="d-head">
       <div><h1>${s.code}</h1><p>${esc(s.name)}<br><small>${esc(s.model_label)}${s.industry ? `, ${esc(s.industry)}` : ""}</small></p></div>
@@ -656,7 +658,7 @@ function renderDetail(s) {
     ${s.stale ? `<p class="notice">The last update failed for this stock. Figures are from ${date(s.fetched_at.slice(0, 10))}.</p>` : ""}
 
     <div class="grid-2">
-      ${s.withheld ? "" : oddPanel(s)}
+      ${s.withheld ? "" : decisionPanel(s) + oddPanel(s)}
       ${s.withheld ? "" : `<section class="panel wide dv" id="dv" lang="id"><h2>Harga lawan kinerja</h2><p class="hint">Memuat data jangka panjang.</p></section><section class="panel wide dv band-panel" id="band" lang="id"><h2>Band valuasi</h2><p class="hint">Memuat data jangka panjang.</p></section><section class="panel wide dv" id="cash" lang="id"><h2>Uji kas</h2><p class="hint">Memuat data jangka panjang.</p></section>`}
       <section class="panel fair">
         <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
@@ -1293,13 +1295,87 @@ function cashPanel(s, t) {
     <p class="warn"><b>Tanda peringatan bukan bukti manipulasi.</b> Ini daftar hal yang perlu ditanyakan atau dicari di catatan laporan keuangan. Sebaliknya, lolos semua juga bukan jaminan. Ujinya belum dites sebagai sinyal beli atau jual. Sumber: arus kas dan neraca dari Yahoo Finance.</p>`;
 }
 
+/* ================= Worth a serious look? Five questions, the reasons, and what would change the answer ================= */
+const VERDICT = {
+  study: ["Layak dikaji serius", "good", "✓", "Untungnya nyata, cukup besar, harganya masuk akal, dan kinerjanya masih bertahan."],
+  falling: ["Bagus dan murah, tapi sedang turun", "fair", "!", "Empat syarat utamanya lolos, tetapi laba terbarunya melemah. Cari tahu dulu apakah turunnya sementara."],
+  pricey: ["Bisnis bagus, harga belum murah", "fair", "!", "Perusahaannya memenuhi syarat, tetapi harganya belum memberi imbalan yang cukup."],
+  reason: ["Murah, tapi ada kelemahan", "fair", "!", "Harganya murah, tetapi untungnya kurang besar atau keuangannya kurang kuat. Murahnya bisa beralasan."],
+  no: ["Belum cukup alasan", "none", "–", "Untungnya nyata, tetapi harga dan kualitasnya belum memenuhi syarat."],
+  unproven: ["Untungnya belum terbukti", "bad", "✕", "Labanya belum terlihat sebagai uang tunai, jadi murah atau mahalnya belum ada artinya."],
+  unknown: ["Data belum cukup", "none", "–", "Datanya belum lengkap untuk menjawab."],
+};
+
+function decisionRows(s) {
+  const q = s.decision.q, bank = s.model === "bank", r = q.real, p = q.price, g = q.strong, t = q.trend;
+  const quarter = has(t.quarter) ? ` Laba kuartal terakhir ${signed(t.quarter, 0)} dari setahun sebelumnya.` : "";
+  return [
+    [r, "Benar-benar untung?", r.ok === null ? "Arus kasnya belum lengkap." : bank ? `Total laba ${r.years} tahun ${big(r.profit)}.${has(r.npl) ? ` Kredit macet ${pct(r.npl / 100)}.` : ""}`
+      : r.profit <= 0 ? `Dalam ${r.years} tahun totalnya rugi ${big(-r.profit)}.` : `Dalam ${r.years} tahun: laba ${big(r.profit)}, kas operasi ${big(r.cash)}, sisa kas setelah belanja modal ${big(r.free)}.`,
+    bank ? "Syarat: laba tiap tahun dan kredit macet paling tinggi 5%. Kas bank tidak bisa diuji seperti perusahaan biasa." : "Syarat: total laba positif, kas operasi minimal 70% dari laba, dan masih ada sisa kas setelah belanja modal. Cicilan sewa toko atau menara belum dikurangkan."],
+    [q.enough, "Untungnya cukup besar?", has(q.enough.roe) ? `Tiap Rp 100 modal menghasilkan Rp ${nf(q.enough.roe * 100, 1)} setahun. Imbalan yang wajar untuk risikonya Rp ${nf(q.enough.cost * 100, 1)}.` : "Modalnya pernah negatif.",
+      "Syarat: ROE rata-rata 3 tahun di atas biaya modal. Kalau di bawahnya, perusahaan untung tetapi kalah dari imbalan yang sepadan dengan risikonya. ROE bisa terlihat tinggi kalau modalnya kecil atau ada untung sekali jadi."],
+    [p, "Harganya masuk akal?", `Laba setara ${pct(p.earnings)} dari harga, sedangkan obligasi negara ${pct(p.bond)}.${has(p.free) ? ` Sisa kas rata-rata setara ${pct(p.free)} dari harga.` : ""}`,
+      `Syarat: laba dibagi harga di atas bunga obligasi negara 10 tahun${bank ? "" : ", dan sisa kas minimal 5% dari harga"}. Dipakai laba yang lebih rendah antara tahun lalu dan 12 bulan terakhir. Perusahaan yang tumbuh sangat cepat bisa gagal di sini walaupun bagus.`],
+    [g, "Tahan kalau kondisi buruk?", bank ? (has(g.equity) ? `Modalnya ${pct(g.equity, 0)} dari aset.` : "Datanya belum lengkap.") : g.net_cash ? "Kasnya lebih besar dari utangnya." : has(g.ratio) ? `Utang bersih ${nf(g.ratio, 1)} kali EBITDA setahun.` : "EBITDA-nya tidak diketahui atau negatif.",
+      bank ? "Syarat: modal minimal 10% dari aset." : "Syarat: utang bersih di bawah 2,5 kali EBITDA, atau punya kas bersih."],
+    [t, "Kinerjanya masih bertahan?", `${has(t.change) ? `Laba ${t.since === s.financials.years.at(-1) ? "12 bulan terakhir" : `${s.financials.years.at(-1)}`} ${signed(t.change, 0)} dibanding ${t.since}.` : "Perubahan labanya tidak bisa dihitung."}${quarter}`,
+      "Syarat: laba tidak turun lebih dari 5%, dan laba kuartal terakhir tidak turun lebih dari 30%."],
+  ];
+}
+
+function decisionTrack() {
+  const list = state.meta.divergence?.decision || [];
+  if (!list.length) return "";
+  const cell = (x) => (x ? `<td>${signed(x.median, 0)}</td>` : `<td>${DASH}</td>`), won = list.filter((x) => x.pass && x.pass.beat > 0.55).length;
+  return `<details class="as-table"><summary>Apakah saringan ini pernah berhasil?</summary><div class="table-scroll"><table class="band-table"><thead><tr><th>Mulai April</th><th>Lolos</th><th>Tidak lolos</th><th>Lolos menang</th></tr></thead>
+    <tbody>${list.map((x) => `<tr><th scope="row">${x.from.slice(0, 4)}</th>${cell(x.pass)}${cell(x.rest)}<td>${x.pass ? pct(x.pass.beat, 0) : DASH}</td></tr>`).join("")}</tbody></table></div>
+    <p class="hint">Imbal hasil saham di tengah (median) selama setahun, termasuk dividen, untuk yang lolos empat syarat pertama. Periode terakhir sampai ${date(list.at(-1).to)}. "Lolos menang" = bagian yang mengalahkan saham pada umumnya; kebetulan saja 50%. Saringan ini unggul di ${won} dari ${list.length} periode. Bukti ini tipis: hanya ${list.length} periode, memakai daftar saham sekarang, dan sekitar 20 saham tiap periode.</p></details>`;
+}
+
+function decisionPanel(s) {
+  const d = s.decision;
+  if (!d) return "";
+  const [label, tone, icon, text] = VERDICT[d.verdict], q = d.q, limit = q.price.limit, dear = has(limit) && s.price > limit, change = [];
+  if (has(limit) && d.verdict !== "unproven") change.push(dear ? `Harga turun ke sekitar <b>${rp(Math.floor(limit))}</b> atau labanya naik: syarat harga jadi lolos.` : `Harga naik di atas <b>${rp(Math.floor(limit))}</b> tanpa kenaikan laba: tidak lagi tergolong murah.`);
+  if (d.verdict === "unproven" && s.model !== "bank") change.push("Kas operasi menyusul laba dan ada sisa kas setelah belanja modal.");
+  if (q.trend.ok === false) change.push("Laba kuartal berikutnya pulih, atau justru turun lagi.");
+  else change.push("Laba kuartal berikutnya turun lebih dari 30%.");
+  if (s.model === "cyclical") change.push("Harga komoditasnya berbalik. Rata-rata kasnya termasuk 2022, saat harga banyak komoditas sangat tinggi, jadi bisa terlihat terlalu bagus.");
+  if (s.hsc) change.push(`Kepemilikannya sangat terkonsentrasi (${pct(s.hsc.share / 100, 0)}, daftar HSC BEI). Harganya bisa tidak mencerminkan nilai perusahaan.`);
+  const mark = { true: ["yes", "✓", "ya"], false: ["no", "✕", "tidak"], null: ["na", "–", "tidak diketahui"] };
+  return `<section class="panel wide decision" id="decision" lang="id"><div class="h-row"><h2>Layak dibeli?</h2><span class="badge ${tone}"><i aria-hidden="true">${icon}</i>${label}</span></div>
+    <p class="dv-say">${text}</p>
+    <div class="rows cash-rows">${decisionRows(s).map(([x, title, answer, why]) => { const [cls, sign, say] = mark[String(x.ok)];
+      return `<details><summary><span class="cash-q ${cls}"><i aria-label="${say}">${sign}</i><span><b>${title}</b><small>${answer}</small></span></span></summary><p>${why}</p></details>`; }).join("")}</div>
+    <h3 class="dv-title">Yang bisa mengubah jawaban ini</h3><ul class="change">${change.map((x) => `<li>${x}</li>`).join("")}</ul>
+    ${s.news ? `<p class="hint">Baca juga catatan berita di bawah sebelum menyimpulkan.</p>` : ""}
+    ${decisionTrack()}
+    <p class="warn"><b>Ini saringan, bukan saran beli.</b> Aplikasi tidak tahu tujuan, jangka waktu, dan batas rugimu. Rumusnya juga tidak menilai manajemen, persaingan, atau berita.</p></section>`;
+}
+
+function renderDecision() {
+  const el = $("#layak"), group = (v) => state.stocks.filter((s) => s.decision?.verdict === v);
+  const cheap = (a, b) => (b.decision.q.price.earnings || 0) - (a.decision.q.price.earnings || 0);
+  const row = (s) => { const q = s.decision.q, fails = [["real", "untung nyata"], ["enough", "untung cukup"], ["price", "harga"], ["strong", "ketahanan"], ["trend", "kinerja terbaru"]].filter(([k]) => q[k].ok === false).map(([, n]) => n);
+    return `<li><a href="#/${s.code}"><div class="o-head"><span><b>${s.code}</b> <small>${esc(s.name)}</small></span><b>${rp(s.price)}</b></div>
+      <div class="o-foot"><span>Laba ${pct(q.price.earnings)} dari harga${has(q.price.free) ? `, sisa kas ${pct(q.price.free)}` : ""}</span>${has(q.enough.roe) ? `<span>ROE ${pct(q.enough.roe, 0)}</span>` : ""}</div>
+      ${fails.length ? `<div class="o-foot"><span>Belum lolos: ${fails.join(", ")}</span></div>` : ""}${s.hsc ? `<div class="o-foot"><span>Kepemilikan sangat terkonsentrasi (HSC)</span></div>` : ""}</a></li>`; };
+  const block = (v, open) => { const list = group(v).sort(cheap); return list.length ? `<details class="odd-block panel" ${open ? "open" : ""}><summary><h2>${VERDICT[v][0]}</h2><b>${list.length}</b></summary><p class="hint">${VERDICT[v][3]}</p><ul class="odd-list">${list.map(row).join("")}</ul></details>` : ""; };
+  el.innerHTML = `<h1 class="o-title">Mana yang layak dikaji?</h1>
+    <p class="o-intro">Lima pertanyaan, berurutan: benar-benar untung, untungnya cukup, harganya masuk akal, tahan kondisi buruk, dan kinerjanya bertahan. Ketuk saham untuk melihat angkanya.</p>
+    ${decisionTrack()}
+    <p class="warn"><b>Ini saringan, bukan saran beli.</b> Gunakan untuk memilih apa yang dipelajari dulu.</p>
+    <div class="odd-grid"><div>${block("study", true)}${block("falling")}${block("pricey")}</div><div>${block("reason")}${block("no")}${block("unproven")}${block("unknown")}</div></div>`;
+}
+
 /* ================= 9. Start-up and navigation ================= */
 function route() {
   if (!state.meta) return;
   const code = decodeURIComponent(location.hash.replace(/^#\/?/, "")).toUpperCase();
   const stock = state.stocks.find((s) => s.code === code);
   const wasList = $("#detail").hidden;
-  const view = code === "" ? "odd" : code === "DIVERGENSI" ? "divergence" : "all";   // unknown codes open the full list
+  const view = code === "" ? "odd" : code === "DIVERGENSI" ? "divergence" : code === "LAYAK" ? "decision" : "all";   // unknown codes open the full list
   const all = view === "all";
   document.querySelectorAll(".views a").forEach((a) => {
     const on = !stock && a.dataset.view === view;
@@ -1307,20 +1383,21 @@ function route() {
   });
   if (stock) {
     if (wasList) state.listScroll = scrollY;
-    $("#screener").hidden = $("#odd").hidden = $("#divergence").hidden = true;
+    $("#screener").hidden = $("#odd").hidden = $("#divergence").hidden = $("#layak").hidden = true;
     $("#detail").hidden = false; // visible before drawing, so the charts can measure themselves
     renderDetail(stock);
     document.title = `${stock.code}: ${rp(stock.price)}, fair value ${rp(stock.valuation.fair_value)}`;
     scrollTo(0, 0);
   } else {
-    const list = { all: "#/all", odd: "#/", divergence: "#/divergensi" }[view];
+    const list = { all: "#/all", odd: "#/", divergence: "#/divergensi", decision: "#/layak" }[view];
     if (list !== state.list) state.listScroll = 0;
     state.list = list;
     $("#detail").hidden = true;
     $("#screener").hidden = !all;
     $("#odd").hidden = view !== "odd";
     $("#divergence").hidden = view !== "divergence";
-    ({ all: renderScreener, odd: renderOdd, divergence: renderDivergence })[view]();
+    $("#layak").hidden = view !== "decision";
+    ({ all: renderScreener, odd: renderOdd, divergence: renderDivergence, decision: renderDecision })[view]();
     document.title = "Nilai Wajar: Indonesian stock research";
     scrollTo(0, wasList ? 0 : state.listScroll);
   }

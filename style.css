@@ -411,3 +411,6 @@ td small { display: block; }
 .cash-q.yes i { background: var(--good-bg); color: var(--up); } .cash-q.maybe i { background: var(--fair-bg); color: var(--brass); } .cash-q.no i { background: var(--bad-bg); color: var(--down); }
 .cash-rows { margin: 12px 0; }
 .cash-rows summary { padding: 10px 0; }
+
+.change { padding-left: 18px; list-style: disc; } .change li { padding: 3px 0; }
+@media (max-width: 420px) { .views a { padding: 10px 4px; font-size: 14px; } }
