@@ -371,9 +371,7 @@ function yardstickPanel(s) {
     <details class="as-table"><summary>All levels, with % from the last price</summary><div class="table-scroll"><table class="levels">
       <thead><tr><th scope="col">Level</th>${keys.map((k) => `<th scope="col">${YARDS[k]}</th>`).join("")}</tr></thead><tbody>${table}</tbody></table></div></details>
     ${why.trim() ? `<p class="hint">${why}</p>` : ""}
-    <div class="h-row band-head"><h3>Band since ${s.yardsticks[keys[0]].since}</h3><div class="seg" role="group" aria-label="Multiple">
-      ${keys.map((k) => `<button type="button" data-band="${k}" aria-pressed="false">${YARDS[k]}</button>`).join("")}</div></div>
-    <div class="canvas"><canvas id="c-band" role="img" aria-label="Weekly multiple with its mean and standard deviation lines. The table above has the levels."></canvas></div></section>`;
+</section>`;
 }
 
 /* ================= 5. Anomalies ================= */
@@ -657,7 +655,7 @@ function renderDetail(s) {
 
     <div class="grid-2">
       ${s.withheld ? "" : oddPanel(s)}
-      ${s.withheld ? "" : `<section class="panel wide dv" id="dv" lang="id"><h2>Harga lawan kinerja</h2><p class="hint">Memuat data jangka panjang.</p></section>`}
+      ${s.withheld ? "" : `<section class="panel wide dv" id="dv" lang="id"><h2>Harga lawan kinerja</h2><p class="hint">Memuat data jangka panjang.</p></section><section class="panel wide dv band-panel" id="band" lang="id"><h2>Band valuasi</h2><p class="hint">Memuat data jangka panjang.</p></section>`}
       <section class="panel fair">
         <div class="h-row"><h2>Fair value</h2>${badge(s.valuation.status)}</div>
         ${gauge(s)}${verdict(s)}
@@ -789,58 +787,117 @@ function priceChart(s, weeks) {
   });
 }
 
-/** Weekly P/E, P/B or EV/EBITDA, rebuilt from prices and the accounts known at the time. */
-function bandSeries(s, key) {
-  const cap = { pe: 100, pb: 60, ev_ebitda: 60, ps: 100, price: Infinity }[key];
-  const labels = [], data = [];
-  s.history.dates.forEach((d, i) => {
-    const step = s.steps.findLast((x) => x[0] <= d);
-    if (!step) return;
-    const [, eps, bvps, ebitda, netDebt, sales] = step, close = s.history.closes[i];
-    const v = key === "price" ? close : key === "ps" ? (sales > 0 ? close / sales : null) : key === "pe" ? (eps > 0 ? close / eps : null) : key === "pb" ? (bvps > 0 ? close / bvps : null)
-      : ebitda > 0 ? (close / s.parent_share + netDebt) / ebitda : null;
-    labels.push(d);
-    data.push(v > 0 && v <= cap ? v : null);
+/* Bands: a multiple through time, with its mean and standard deviations over the range on screen. */
+const BANDS = { pe: ["P/E", "laba"], pb: ["P/B", "nilai buku"], ev_ebitda: ["EV/EBITDA", "EBITDA"], ps: ["P/S", "pendapatan"], price: ["Harga", ""] };
+const LEVELS = [["+2 SD", 2, "#d55181"], ["+1 SD", 1, "#e76624"], ["Rata-rata", 0, "#00a888"], ["\u22121 SD", -1, "#c98500"], ["\u22122 SD", -2, "#9085e9"]];
+const BAND_CAP = { pe: 100, pb: 60, ev_ebitda: 60, ps: 100, price: Infinity };
+
+/** One multiple at a price, from a step [day, EPS, book value, EBITDA, net debt, sales] per share; and the price a multiple implies. */
+const multipleAt = (s, key, close, [, eps, book, ebitda, debt, sales]) => {
+  if (key === "price") return close;
+  if (key === "ev_ebitda") return ebitda > 0 && has(debt) ? (close / s.parent_share + debt) / ebitda : null;
+  const base = { pe: eps, pb: book, ps: sales }[key];
+  return base > 0 ? close / base : null;
+};
+const priceAt = (s, key, x, [, eps, book, ebitda, debt, sales]) => key === "price" ? x
+  : key === "ev_ebitda" ? (x * ebitda - debt) * s.parent_share : x * { pe: eps, pb: book, ps: sales }[key];
+
+function bandData(s, d, key, years) {
+  const from = Date.parse(`${d.now.date}T00:00:00Z`) - years * 365.25 * 864e5, out = [];
+  // Only yearly accounts are known for the past. When book value a share changes over 1.5 times within a year (new shares, a
+  // merger), nobody can tell from them when it changed, so P/B is left out until the next report.
+  const jump = (i) => key === "pb" && i < d.steps.length - 1 && d.steps[i][2] > 0 && d.steps[i + 1][2] > 0 && Math.abs(Math.log(d.steps[i + 1][2] / d.steps[i][2])) > Math.log(1.5);
+  const skipped = new Set();
+  weeklyPrices(d).filter((q) => q.x >= from).forEach((q) => {
+    const day = new Date(q.x).toISOString().slice(0, 10), i = d.steps.findLastIndex((x) => x[0] <= day);
+    if (key !== "price" && i >= 0 && jump(i)) { skipped.add(i); return; }
+    const v = key === "price" ? q.y : i >= 0 ? multipleAt(s, key, q.y, d.steps[i]) : null;
+    if (out.length && q.x - out.at(-1).x > 60 * 864e5) out.push({ x: q.x - 1, y: null });      // no line across a gap
+    out.push({ x: q.x, y: v > 0 && v <= BAND_CAP[key] ? v : null });
   });
-  return { labels, data };
+  const points = out.slice(Math.max(0, out.findIndex((q) => has(q.y)))), good = points.filter((q) => has(q.y)).map((q) => q.y);
+  const gaps = [...skipped].map((i) => [d.steps[i][0], d.steps[i + 1][0]]);
+  if (good.length < 52) return { points, good, gaps };
+  const mean = good.reduce((a, b) => a + b, 0) / good.length;
+  return { points, good, gaps, mean, sd: Math.sqrt(good.reduce((a, b) => a + (b - mean) ** 2, 0) / good.length), now: multipleAt(s, key, d.now.price, d.steps.at(-1) || []) };
 }
 
-/** Horizontal mean and SD lines, labelled at the right edge. */
+/** Level lines with their value at the right edge. Values that would touch are pushed apart. */
 const bandLines = {
   id: "bandLines",
   beforeDatasetsDraw(chart, _args, opts) {
-    const { ctx, chartArea: a, scales: { y } } = chart;
+    const { ctx, chartArea: a, scales: { y } } = chart, tags = [];
     ctx.save();
-    ctx.font = `500 11px ${getComputedStyle(document.body).fontFamily}`;
+    ctx.font = `600 12px ${getComputedStyle(document.body).fontFamily}`;
     ctx.textBaseline = "middle";
-    (opts.lines || []).forEach(([label, value]) => {
+    (opts.lines || []).forEach(({ value, color, text }) => {
       const py = y.getPixelForValue(value);
-      if (py < a.top || py > a.bottom) return;
-      ctx.strokeStyle = label === "Mean" ? INK : MUTED;
-      ctx.lineWidth = label === "Mean" ? 1.5 : 1;
-      ctx.setLineDash(label === "Mean" ? [] : [4, 4]);
-      ctx.beginPath(); ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke();
-      ctx.fillStyle = label === "Mean" ? INK : MUTED;
-      ctx.fillText(label, a.right + 6, py);
+      ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke();
+      tags.push({ py, color, text });
     });
+    tags.sort((p, q) => p.py - q.py);
+    tags.forEach((t, i) => { if (i) t.py = Math.max(t.py, tags[i - 1].py + 14); });
+    for (let i = tags.length - 1, floor = a.bottom; i >= 0; i--) { tags[i].py = Math.min(tags[i].py, floor); floor = tags[i].py - 14; }
+    tags.forEach((t) => { ctx.fillStyle = t.color; ctx.fillRect(a.right + 5, t.py - 4, 4, 8); ctx.fillStyle = INK; ctx.fillText(t.text, a.right + 13, t.py); });
     ctx.restore();
   },
 };
 
-function bandChart(s, key) {
-  const { labels, data } = bandSeries(s, key), y = s.yardsticks[key];
-  const lines = [["+2 SD", y.mean + 2 * y.sd], ["+1 SD", y.mean + y.sd], ["Mean", y.mean], ["\u22121 SD", y.mean - y.sd], ["\u22122 SD", y.mean - 2 * y.sd]].filter(([, v]) => v > 0);
-  const options = baseOptions((v) => yardValue(key, v), (v) => (key === "price" ? nf(v, 0) : `${nf(v, 0, 1)}x`));
-  options.layout = { padding: { right: 44 } };
-  options.plugins.bandLines = { lines };
-  options.plugins.tooltip.callbacks.title = (items) => `Week to ${date(items[0].label)}`;
-  options.scales.x.ticks.callback = function (i) { return labels[i].slice(2, 7).split("-").reverse().join("/"); };
-  options.scales.y.grid = { display: false };
-  options.scales.y.suggestedMax = y.mean + 2.2 * y.sd;
-  options.scales.y.suggestedMin = Math.max(0, y.mean - 2.2 * y.sd);
-  return new Chart($("#c-band"), { type: "line", options, plugins: [bandLines],
-    data: { labels, datasets: [{ label: YARDS[key], data, borderColor: BLUE, borderWidth: 2, pointRadius: 0, pointHitRadius: 14,
-      pointHoverRadius: 4, pointHoverBackgroundColor: BLUE, pointHoverBorderColor: SURFACE, pointHoverBorderWidth: 2, spanGaps: false }] } });
+function bandPanel(s, d) {
+  const el = $("#band"), keys = Object.keys(BANDS).filter((k) => bandData(s, d, k, 10).good.length >= 52);
+  if (!el) return;
+  if (!keys.length) { el.innerHTML = `<h2>Band valuasi</h2><p class="hint">Riwayatnya belum sampai setahun, jadi rata-rata dan simpangan bakunya belum bisa dihitung.</p>`; return; }
+  // Book value suits banks and property, and stocks whose profit has collapsed; earnings suit the rest.
+  const order = ["bank", "property"].includes(s.model) || has(s.anomaly?.aside?.pe) ? ["pb", "pe"] : ["pe", "pb"];
+  const view = { key: order.find((k) => keys.includes(k)) || keys[0], years: 10, chart: null };
+  el.innerHTML = `<h2>Band valuasi</h2>
+    <div class="seg" role="group" aria-label="Ukuran">${keys.map((k) => `<button type="button" data-band="${k}">${BANDS[k][0]}</button>`).join("")}</div>
+    <div class="seg" role="group" aria-label="Rentang band">${[3, 5, 10].map((y) => `<button type="button" data-span="${y}">${y} tahun</button>`).join("")}</div>
+    <div id="band-body"></div>`;
+  const show = () => {
+    el.querySelectorAll("[data-band]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.band === view.key));
+    el.querySelectorAll("[data-span]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.span === view.years));
+    if (view.chart) { state.charts = state.charts.filter((c) => c !== view.chart); view.chart.destroy(); view.chart = null; }
+    const { key, years } = view, b = bandData(s, d, key, years), [name, base] = BANDS[key], body = $("#band-body"), last = d.steps.at(-1), plain = key === "price";
+    if (!has(b.mean)) { body.innerHTML = `<p class="hint">Dalam ${years} tahun terakhir, ${name} yang bisa dihitung kurang dari setahun${key === "pe" ? " karena rugi atau labanya terlalu kecil" : ""}. Coba rentang yang lebih panjang.</p>`; return; }
+    const say = (v) => (plain ? rp(Math.round(v)) : times(v, Math.abs(v) < 10 ? 2 : 1)), at = (n) => b.mean + n * b.sd, z = b.now > 0 && b.sd > 0 ? (b.now - b.mean) / b.sd : null;
+    const from = b.points[0].x, to = Date.parse(`${d.now.date}T00:00:00Z`) + 10 * 864e5, full = (to - from) / (365.25 * 864e5) > years - 0.3, start = new Date(from).toISOString().slice(0, 10);
+    const row = (label, color, v, now) => {
+      const p = now ? d.now.price : v > 0 && last ? priceAt(s, key, v, last) : null, g = p > 0 ? p / d.now.price - 1 : null;
+      return `<tr class="${now ? "strong" : ""}"><th scope="row"><i style="background:${color}"></i>${label}</th><td>${v > 0 ? say(v) : has(v) ? "&lt; 0" : DASH}</td>${plain ? "" : `<td>${p > 0 ? nf(p, 0) : DASH}</td>`}<td class="${now ? "" : moveClass(g)}">${now ? "" : signed(g, 0)}</td></tr>`;
+    };
+    const place = !has(z) ? `${has(b.now) && b.now <= 0 ? `${name} sekarang di bawah nol karena kas bersihnya lebih besar dari nilai pasarnya, jadi tidak dibandingkan dengan rata-rata.` : `${name} sekarang tidak bisa dihitung${key === "pe" ? " karena rugi" : ""}.`}`
+      : `Sekarang <b>${say(b.now)}</b>, ${Math.abs(z) < 0.1 ? "hampir sama dengan" : `<b>${nf(Math.abs(z), 1)} SD di ${z < 0 ? "bawah" : "atas"}</b>`} rata-rata ${full ? `${years} tahun` : `sejak ${monthYear(start)}`} (${say(b.mean)}).`;
+    const notes = [
+      full ? "" : `Data ${name} baru mulai ${date(start)}, jadi rentang ${years} tahun belum penuh.`,
+      plain ? "" : `Kolom harga = harga saham kalau ${name} kembali ke garis itu, dengan ${base} terakhir.`,
+      ...b.gaps.map(([a, z]) => `${monthYear(a)} sampai ${monthYear(z)} tidak dihitung karena nilai buku per saham berubah lebih dari 1,5 kali di antara dua laporan tahunan.`),
+      key === "pe" ? "Minggu dengan rugi atau P/E di atas 100x tidak dihitung." : "",
+      has(b.now) && b.now > BAND_CAP[key] ? `${name} sekarang di atas ${BAND_CAP[key]}x karena ${base}nya sangat kecil, jadi garisnya terputus dan jaraknya dari rata-rata tidak berarti banyak.` : "",
+      plain ? "" : "Memakai laporan tahunan yang sudah terbit saat itu, ditambah kuartal terakhir.",
+      "Skor anomali di atas memakai rata-rata sejak 2023, jadi bisa berbeda."];
+    body.innerHTML = `<p class="dv-say">${place}</p>
+      <div class="canvas band"><canvas id="c-band" role="img" aria-label="${name} tiap minggu dengan garis rata-rata dan simpangan baku. Angkanya ada di tabel di bawah."></canvas></div>
+      <div class="table-scroll"><table class="band-table"><thead><tr><th>Garis</th><th>${name}</th>${plain ? "" : "<th>Harga (Rp)</th>"}<th>Dari kini</th></tr></thead>
+      <tbody>${row("Sekarang", BLUE, b.now, true)}${LEVELS.map(([label, n, color]) => row(label, color, at(n))).join("")}</tbody></table></div>
+      <p class="hint">${notes.filter(Boolean).join(" ")}</p>`;
+    if (!window.Chart) { body.querySelector(".canvas").hidden = true; return; }
+    const o = timeOptions(from, to, say, (v) => (plain ? nf(v) : `${nf(v, 0, 1)}x`), true);
+    o.layout = { autoPadding: false, padding: { right: 58, top: 8, bottom: 2 } };
+    o.scales.y.afterFit = (axis) => { axis.width = plain ? 54 : 42; };
+    o.scales.y.grid = { display: false };
+    o.scales.y.min = 0;
+    o.scales.y.max = Math.max(...b.good, at(2)) * 1.04;
+    o.scales.y.ticks.includeBounds = false;
+    o.plugins.bandLines = { lines: LEVELS.map(([, n, color]) => ({ value: at(n), color, text: plain ? nf(at(n), 0) : nf(at(n), at(n) < 10 ? 2 : 1) })).filter((x) => x.value > 0) };
+    view.chart = new Chart($("#c-band"), { type: "line", options: o, plugins: [yearLines, bandLines],
+      data: { datasets: [{ label: name, data: b.points, parsing: false, borderColor: BLUE, borderWidth: 2, pointRadius: 0, pointHitRadius: 14, pointHoverRadius: 4,
+        pointHoverBackgroundColor: BLUE, pointHoverBorderColor: SURFACE, pointHoverBorderWidth: 2, spanGaps: false }] } });
+    state.charts.push(view.chart);
+  };
+  el.querySelectorAll("[data-band]").forEach((b) => { b.onclick = () => { view.key = b.dataset.band; show(); }; });
+  el.querySelectorAll("[data-span]").forEach((b) => { b.onclick = () => { view.years = +b.dataset.span; show(); }; });
+  show();
 }
 
 function drawCharts(s, finance, dividendSeries, years, divLabels) {
@@ -856,19 +913,6 @@ function drawCharts(s, finance, dividendSeries, years, divLabels) {
   let price = priceChart(s, 156);
   finance.filter(([id]) => $(`#${id}`)).forEach(([id, , series]) => state.charts.push(barChart(id, series, years, big, (v) => big(v, ""))));
   if ($("#c-div")) state.charts.push(barChart("c-div", dividendSeries, divLabels, rp, (v) => nf(v, 0, 1)));
-  if ($("#c-band")) {
-    let band = null;
-    const show = (key) => {
-      if (band) { state.charts = state.charts.filter((c) => c !== band); band.destroy(); }
-      document.querySelectorAll("[data-band]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.band === key));
-      band = bandChart(s, key);
-      state.charts.push(band);
-    };
-    document.querySelectorAll("[data-band]").forEach((b) => { b.onclick = () => show(b.dataset.band); });
-    // Book value suits banks and property; earnings suit the rest.
-    const order = ["bank", "property"].includes(s.model) ? ["pb", "pe", "ev_ebitda"] : s.anomaly?.aside?.pe ? ["pb", "ps", "pe"] : ["pe", "pb", "ev_ebitda", "ps", "price"];
-    show(order.find((k) => s.yardsticks[k]));
-  }
   s.manual.filter((m) => m.entries.length > 1).forEach((m) => state.charts.push(barChart(`m-${m.metric}`,
     [{ label: m.label, data: m.entries.map((e) => e.value), color: BLUE }], m.entries.map((e) => monthYear(e.period)),
     (v) => manualValue(m, v), (v) => nf(v, 0, 1) + (m.unit === "%" ? "%" : ""))));
@@ -1128,6 +1172,7 @@ async function divergencePanel(s) {
   if (!el) return;
   let d;
   try { [d] = await Promise.all([longFile(s.code), longFile("all")]); } catch {
+    if ($("#dv") === el) $("#band").innerHTML = `<h2>Band valuasi</h2><p class="hint">Datanya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`;
     if ($("#dv") === el) el.innerHTML = `<h2>Harga lawan kinerja</h2><p class="hint">Data jangka panjangnya belum tersedia. Data ini muncul setelah pembaruan berikutnya selesai.</p>`;
     return;
   }
@@ -1161,6 +1206,7 @@ async function divergencePanel(s) {
   $("#dv-csv").onclick = () => stockCSV(s.code, d);
   const years = (all) => { $("#dv-years").innerHTML = yearTable(d, all); if ($("#dv-all-years")) $("#dv-all-years").onclick = () => years(true); };
   years(false);
+  if (d.steps) bandPanel(s, d);
   draw();
   renderVerdict(d, view);
 }

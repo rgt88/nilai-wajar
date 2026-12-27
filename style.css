@@ -261,8 +261,6 @@ details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px
 .levels .strong { background: var(--raised); }
 .levels .strong th, .levels .strong td { font-weight: 650; }
 .levels th:first-child { padding-left: 8px !important; } .levels td:last-child, .levels th:last-child { padding-right: 8px; }
-.band-head { margin-top: 20px; }
-.band-head h3 { font-size: 16px; font-weight: 600; margin: 0; }
 
 /* Charts */
 .canvas { position: relative; height: 230px; margin-top: 12px; }
@@ -334,12 +332,6 @@ footer summary { justify-content: flex-start; gap: 12px; }
 }
 
 /* Five multiples do not fit beside the heading on a phone: give the buttons their own row. */
-.band-head { flex-wrap: wrap; }
-.band-head .seg { display: flex; max-width: 100%; }
-@media (max-width: 640px) {
-  .band-head .seg { width: 100%; }
-  .band-head .seg button { flex: 1 1 auto; padding-inline: 6px; }
-}
 
 /* Two views: fundamentals and price */
 .map { max-width: 640px; margin: 16px auto 0; } .map-title { font-size: 15px; font-weight: 600; margin: 0; }
@@ -401,3 +393,14 @@ td small { display: block; }
 .years .way td { text-align: left; white-space: normal; padding: 2px 0 10px; font-size: 14px; font-weight: 400; color: var(--muted); }
 .years .way b { color: var(--text); font-weight: 600; } .years .way b.against { color: var(--brass); }
 .more { width: 100%; min-height: 44px; margin-top: 6px; background: var(--raised); border: 0; border-radius: 6px; font-weight: 600; }
+
+/* Valuation bands */
+.band-panel > .seg { display: flex; margin-top: 8px; } .band-panel > .seg button { flex: 1 1 auto; padding-inline: 6px; }
+.dv .canvas.band { height: 300px; margin-top: 8px; }
+.band-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 10px; }
+.band-table th, .band-table td { font-size: 15px; text-align: right; padding: 8px 0 8px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; font-weight: 500; }
+.band-table th:first-child { text-align: left; padding-left: 0; } .band-table thead th { font-size: 13px; color: var(--muted); padding-top: 0; }
+.band-table i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.band-table .strong th, .band-table .strong td { font-weight: 700; }
+@media (min-width: 700px) { .band-panel > .seg { display: inline-flex; margin-right: 10px; } }
+@media (max-width: 380px) { .band-table th, .band-table td { font-size: 14px; } }

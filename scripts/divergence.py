@@ -205,6 +205,31 @@ def series(m, raw, history, fx_weekly):
     return rows
 
 
+def band_steps(m, rows, history, fx_weekly):
+    """
+    What one share earned, owned and sold, from the day investors could know it:
+    [day, EPS, book value, EBITDA, net debt, sales]. A year counts from 90 days after its end and the
+    latest quarter from 30 days after. USD reporters use the exchange rate of that time.
+    """
+    code, known, out = m["ticker"].removesuffix(".JK"), {y["year"]: y for y in m["years"]}, []
+    for r in rows:
+        if not r["year"] or not r["shares"] or not r["fx_known"]:
+            continue
+        n, y = r["shares"], known.get(r["year"])
+        rate = (fx_factor(m, fx_weekly, r["date"]) or 1)
+        if y:
+            equity, ebitda, debt = y["equity"] * rate, y.get("ebitda"), (y["debt"] - y["cash"]) * rate
+            ebitda = ebitda * rate if ebitda is not None else None
+        else:
+            equity = (history["rows"].get(code, {}).get(r["year"]) or {}).get("equity")
+            equity, ebitda, debt = equity * m["fx"] * rate if equity else None, None, None
+        part = lambda v: None if v is None else v / n
+        out.append([(day(r["date"]) + timedelta(days=REPORT_DAYS)).isoformat(), part(r["ni"]), part(equity), part(ebitda), part(debt),
+                    None if r["revenue"] is None else r["revenue"] * r["own"] / n])
+    now = m["steps"][-1:]
+    return [x for x in out if not now or x[0] < now[0][0]] + now
+
+
 def per_share(r, field):
     """Net income already belongs to shareholders; revenue and EBITDA count only their part."""
     if r.get(field) is None or not r.get("shares"):
@@ -323,7 +348,8 @@ def build(metrics, cache, history, fx_weekly, blocked):
                 x = measure(rows, i, prices, now, breaks, bank)
                 if x:
                     starts[r["year"]] = x
-        found[code] = {"m": m, "rows": rows, "now": now, "starts": starts, "breaks": breaks, "prices": prices, "raw": raw}
+        found[code] = {"m": m, "rows": rows, "now": now, "starts": starts, "breaks": breaks, "prices": prices, "raw": raw,
+                       "steps": band_steps(m, rows, history, fx_weekly)}
     market = {}
     for year in sorted({y for f in found.values() for y in f["starts"]}):
         ratios = [f["now"]["price"] / f["starts"][year]["theory"] for f in found.values() if year in f["starts"]]
@@ -339,7 +365,7 @@ def build(metrics, cache, history, fx_weekly, blocked):
                 x["market_known"] = year in market
         out[code] = {"rows": f["rows"], "now": f["now"], "starts": f["starts"] if vol else {}, "breaks": f["breaks"],
                      "bridge": [b for b in (bridge(y) for y in m["years"]) if b] if m["model"] != "bank" else [],
-                     "bank": m["model"] == "bank", "usd": m["fin_currency"] != "IDR", "_prices": f["prices"], "_raw": f["raw"]}
+                     "bank": m["model"] == "bank", "usd": m["fin_currency"] != "IDR", "_prices": f["prices"], "_raw": f["raw"], "_steps": f["steps"]}
     return out, market
 
 
@@ -378,7 +404,7 @@ def for_app(d, sources):
     used = {r["source"] for r in d["rows"]} - {"Yahoo"}
     return {"prices": long or {"start": p[0][0], "close": [c for _, c in p], "adj": None, "dates": [x for x, _ in p]},
             "rows": d["rows"], "now": d["now"], "bank": d["bank"], "usd": d["usd"], "bridge": d["bridge"], "breaks": d["breaks"],
-            "starts": d["starts"], "default": default_start(d), "sources": {k: sources[k] for k in used if k in sources}}
+            "steps": d["_steps"], "starts": d["starts"], "default": default_start(d), "sources": {k: sources[k] for k in used if k in sources}}
 
 
 # ---------------------------------------------------------------- did it work before?

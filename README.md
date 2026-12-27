@@ -243,6 +243,12 @@ company makes a loss. Rough estimates are listed last and can be hidden with a f
 uncertainty (x0.8) and wider at high (x1.3) and very high (x1.6). To use the plain bands for every
 stock, add `"star_uncertainty_adjustment": false` to `assumptions`.
 
+**Band valuasi.** Each stock page charts P/E, P/B, EV/EBITDA, P/S and price over 3, 5 or 10 years, with the mean and 1 and 2 standard
+deviations of the range on screen, and the share price that each line implies. It uses the yearly reports that were public at the
+time plus the latest quarter, so between reports it can differ from services that have every quarter. P/E and P/B start in 2021
+for most stocks, because older accounts are not in `history_data.json` yet; `equity` in a row there extends P/B. P/B skips a year in
+which book value a share changed more than 1.5 times. Losses and a P/E over 100 are left out of the mean.
+
 **EBITDA.** Operating profit plus depreciation, for every year and for the last 12 months, so they can be compared. Yahoo's
 quick 12-month EBITDA uses another definition (it leaves out leases) and its bank revenue is after provisions, so neither is compared with
 past years. For EV/EBITDA, debt and fair value, the EBITDA level is raised evenly in every period when that quick figure is higher,
