@@ -39,6 +39,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manual_data as manual
+import cash_test
+import decision
 import divergence
 import signals
 
@@ -268,6 +270,7 @@ INCOME_FIELDS = {
     "tax": ["TaxProvision"],
     "ni": ["NetIncomeCommonStockholders", "NetIncome"],
     "ni_total": ["NetIncomeIncludingNoncontrollingInterests"],
+    "cost": ["CostOfRevenue", "ReconciledCostOfRevenue"],
 }
 BALANCE_FIELDS = {
     "equity": ["CommonStockEquity", "StockholdersEquity"],
@@ -284,13 +287,25 @@ BALANCE_FIELDS = {
     "inventory": ["Inventory"],
     "investment_property": ["InvestmentProperties"],
     "associates": ["LongTermEquityInvestment", "InvestmentsAndAdvances"],
+    "receivables": ["AccountsReceivable"],
+    "other_receivables": ["OtherReceivables"],
+    "intangibles": ["GoodwillAndOtherIntangibleAssets"],
+    "deferred_tax": ["NonCurrentDeferredTaxesAssets"],
 }
 CASHFLOW_FIELDS = {
-    "ocf": ["OperatingCashFlow", "CashFlowFromContinuingOperatingActivities"],
+    "ocf": ["OperatingCashFlow", "CashFlowFromContinuingOperatingActivities", "CashFlowsfromusedinOperatingActivitiesDirect"],
+    "received": ["ReceiptsfromCustomers"],
+    "tax_paid": ["TaxesRefundPaidDirect"],
+    "interest_received": ["InterestReceivedDirect"],
+    "interest_received_inv": ["InterestReceivedCfi"],
+    "interest_cff": ["InterestPaidCff"],
     "capex": ["CapitalExpenditure"],
     "fcf": ["FreeCashFlow"],
     "dividends_paid": ["CommonStockDividendPaid", "CashDividendsPaid"],
 }
+
+
+SAVED = 2      # raise this when a field is added above: every stock is then downloaded once more
 
 
 def is_rate_limit(e):
@@ -413,6 +428,13 @@ def fetch_ticker(yf, ticker, index_weekly):
     balance = statement_to_dict(optional(lambda: t.balance_sheet, "balance"), BALANCE_FIELDS)
     cash = statement_to_dict(optional(lambda: t.cashflow, "cash flow"), CASHFLOW_FIELDS)
     quarter = statement_to_dict(optional(lambda: t.quarterly_balance_sheet, "quarter"), BALANCE_FIELDS)
+    # The last 12 months from the statements, defined exactly like the yearly figures. Yahoo's profile has
+    # 12-month figures too, but its EBITDA leaves out leases and its bank revenue is after provisions.
+    twelve = optional(lambda: t.ttm_income_stmt, "12 months")
+    trailing = {} if twelve is None else {"date": None}
+    for d, rec in sorted(statement_to_dict(twelve, INCOME_FIELDS).items()):
+        if rec.get("revenue") is not None or rec.get("ni") is not None:
+            trailing = {"date": d, **rec}
     if not income or not balance:
         raise RuntimeError("no financial statements returned")
 
@@ -447,6 +469,7 @@ def fetch_ticker(yf, ticker, index_weekly):
         "quarter_revenue_growth": num(info.get("revenueGrowth")),
         "ttm": {"revenue": num(info.get("totalRevenue")), "ni": num(info.get("netIncomeToCommon")),
                 "ebitda": num(info.get("ebitda")), "ocf": num(info.get("operatingCashflow"))},
+        "trailing": trailing, "saved": SAVED,
         "beta_yahoo": num(info.get("beta")),
         **risk_stats(weekly, index_weekly),
         "annual": annual[-5:],
@@ -476,6 +499,8 @@ def merge_with_cache(new, old):
     for k, v in new.items():
         if isinstance(v, dict) and k == "ttm":
             merged[k] = {f: first(v.get(f), (old.get("ttm") or {}).get(f)) for f in v}
+        elif k == "trailing" and not v.get("date") and (old.get(k) or {}).get("date"):
+            continue        # an empty answer never replaces a known one
         elif v not in (None, [], {}):
             merged[k] = v
     merged["archive"] = {k: v for k, v in archive.items() if int(k) < min(y["year"] for y in merged["annual"])}
@@ -643,6 +668,36 @@ def apply_corrections(raw, entries):
     return raw, notes, rejected
 
 
+def choose_ebitda(periods, is_bank):
+    """
+    One definition for every period: operating profit + depreciation. Yahoo's own EBITDA can contain
+    investment gains, and without depreciation it is only operating profit, so then EBITDA is unknown.
+    When Yahoo's depreciation cannot be right (it lifts EBITDA over 35% above Yahoo's own figure),
+    Yahoo's figure is used for every period of that company.
+    """
+    own = [divergence.operating_ebitda(y) for y in periods]
+    trust = not any(e and pos(y.get("ebitda")) and e > 1.35 * y["ebitda"] for e, y in zip(own, periods))
+    for y, e in zip(periods, own):
+        y["ebitda"] = y["ebitda_plain"] = None if is_bank or e is None else e if trust else y.get("ebitda")
+        y["operating"] = trust
+
+
+def ebitda_level(years, recent, quick, sales):
+    """
+    Yahoo's statements often list only part of the depreciation (towers, toll roads, cement), and its
+    12-month EBITDA leaves out leases (telecoms, shops). Both can only be too low, so the higher one is
+    nearer to the real level. Its ratio lifts every period equally, which leaves all trends unchanged.
+    The lifted figures are used for EV/EBITDA, debt and value; charts and growth keep the plain ones.
+    Over 2.5 times apart, the yearly figures miss too much: None, and only Yahoo's 12-month level is used.
+    """
+    last = years[-1]
+    now = recent.get("ebitda")
+    if now is None and pos(last["ebitda"]):
+        now = last["ebitda"] * (sales / last["revenue"] if sales and pos(last.get("revenue")) else 1)
+    lift = quick / now if pos(now) and pos(quick) else 1
+    return max(1, lift) if lift <= 2.5 else None
+
+
 def build_metrics(raw, cfg, A, usd_idr, entries=None):
     """Turn raw downloads into one flat dict of metrics, all in full rupiah."""
     m = {"ticker": raw["ticker"], "warnings": [], "manual": entries or {}}
@@ -693,29 +748,41 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
     for y in years:
         y["fcf"] = first(y.get("fcf"), y["ocf"] + y["capex"]
                          if y.get("ocf") is not None and y.get("capex") is not None else None)
-        # EBITDA cannot be smaller than operating profit. Where Yahoo says so, it is rebuilt from
-        # operating profit + depreciation, or left out when depreciation is missing too.
-        ebit, dep = y.get("ebit"), y.get("depreciation")
-        if ebit is not None and (y.get("ebitda") is None or y["ebitda"] < ebit):
-            y["ebitda"] = ebit + abs(dep) if dep is not None else None
         y["debt"] = first(y.get("debt"), 0.0)
         y["cash"] = first(y.get("cash"), 0.0)
         y["equity_total"] = first(y.get("equity_total"), y["equity"] + (y.get("minority") or 0))
+    # EBITDA is operating profit + depreciation, in every year and in the last 12 months.
+    recent = conv(raw.get("trailing") or {})
+    if not (recent.get("date") and recent["date"] > last["date"]):
+        recent = {}
+    choose_ebitda(years + ([recent] if recent else []), is_bank)
     equity = bal["equity"]
     equity_total = first(bal.get("equity_total"), equity + (bal.get("minority") or 0))
     debt, cash = first(bal.get("debt"), 0.0), first(bal.get("cash"), 0.0)
 
     # ---- Trailing 12 months, sanity-checked against the last annual report ----
-    ttm = {}
-    for k in ("revenue", "ni", "ebitda", "ocf"):
-        a, b = last.get(k), (raw.get("ttm") or {}).get(k)
-        b = b * fx if b is not None else None
-        if k == "revenue" and a and b and not 0.4 < b / a < 2.5:
-            m["warnings"].append("Yahoo's trailing 12-month figures do not match the annual report; "
-                                 "annual figures were used.")
-            ttm = {j: last.get(j) for j in ("revenue", "ni", "ebitda", "ocf")}
-            break
-        ttm[k] = first(b, a)
+    # "same" holds only figures defined like the yearly ones, so only these are compared with past years.
+    # A missing one stays missing.
+    quick = {k: v * fx if v is not None else None for k, v in (raw.get("ttm") or {}).items()}
+    sales = first(recent.get("revenue"), None if is_bank else quick.get("revenue"))
+    if sales and last.get("revenue") and not 0.4 < sales / last["revenue"] < 2.5:
+        m["warnings"].append("Yahoo's trailing 12-month figures do not match the annual report; "
+                             "annual figures were used.")
+        same, ttm = {}, {j: last.get(j) for j in ("revenue", "ni", "ebitda", "ocf")}
+    else:
+        # Two 12-month profits that disagree mean a one-off item or an error at Yahoo: not compared.
+        a, b = quick.get("ni"), recent.get("ni")
+        profit = first(b, a) if a is None or b is None or abs(b - a) <= 0.1 * abs(a) else None
+        same = {"date": recent.get("date"), "revenue": sales, "ni": profit, "ebitda": recent.get("ebitda_plain")}
+        lift = ebitda_level(years, recent, quick.get("ebitda"), sales)
+        for y in years + [recent]:
+            if y.get("ebitda") is not None:
+                y["ebitda"] = y["ebitda"] * lift if lift else None
+        # Without depreciation there is no yearly EBITDA. Yahoo's own figure then gives the level only.
+        ttm = {"revenue": first(sales, last.get("revenue")), "ni": first(a, b, last.get("ni")),
+               "ebitda": first(recent.get("ebitda"), last.get("ebitda"), quick.get("ebitda")),
+               "ocf": first(quick.get("ocf"), last.get("ocf"))}
+    m["same"] = same
     ttm["fcf"] = last.get("fcf")
     ttm["ebit"] = last.get("ebit")
 
@@ -729,7 +796,7 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
              current_ratio=div(bal.get("current_assets"), bal.get("current_liabilities")),
              associates=bal.get("associates") or 0.0,
              property_assets=(bal.get("inventory") or 0) + (bal.get("investment_property") or 0),
-             balance_date=bal.get("date"), years=years)
+             balance_date=bal.get("date"), years=years, balance=bal)
     eps, bvps = div(m["net_income"], shares), div(equity, shares)
     m.update(eps=eps, bvps=bvps)
 
@@ -1468,7 +1535,7 @@ def business_trend(m):
         measured += 1
         worse.append("It made a loss over the last 12 months")
     else:
-        moved("Profit", change(m["net_income"], last["ni"]), 0.10)
+        moved("Profit", change(m["same"].get("ni"), last["ni"]), 0.10)
     quarter = m["q_earnings_growth"]
     if quarter is not None:
         judge(quarter, 0.10, f"Yahoo shows the latest quarter's profit {-quarter:.0%} below a year earlier",
@@ -1483,12 +1550,8 @@ def business_trend(m):
             a, b = npl[-2]["value"], npl[-1]["value"]
             judge(a - b, 0.25, f"Bad loans rose from {a}% to {b}%", f"Bad loans fell from {a}% to {b}%")
     else:
-        moved("Revenue", change(m["revenue"], last.get("revenue")), 0.05)
-        # Yahoo's yearly EBITDA can include investment gains that its 12-month figure leaves out.
-        # The change only counts when the operating figure points the same way.
-        a, b = change(m["ebitda"], last.get("ebitda")), change(m["ebitda"], divergence.operating_ebitda(last))
-        if a is not None and b is not None and a * b > 0:
-            moved("EBITDA", min(a, b, key=abs), 0.10)
+        moved("Revenue", change(m["same"].get("revenue"), last.get("revenue")), 0.05)
+        moved("EBITDA", change(m["same"].get("ebitda"), last.get("ebitda_plain")), 0.10)
         cash, profit = m["ocf_ttm"], m["net_income"]
         # Developers book sales years after the cash arrives, so cash flow says little there.
         if cash is not None and m["model"] != "property":
@@ -1707,6 +1770,11 @@ def build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly):
         info["track"] = divergence.track_record(compared, metrics)
     except Exception as e:      # the rest of the app must keep updating
         log(f"WARNING: divergence not calculated: {e!r}")
+    try:
+        info["decision"] = decision.track_record([m for m in metrics if not is_blocked(m)], cache, A["risk_free_rate"],
+                                                 max(m["price_date"] for m in metrics))
+    except Exception as e:
+        log(f"WARNING: decision track record not calculated: {e!r}")
     out = []
     for m in metrics:
         t = m["ticker"]
@@ -1717,6 +1785,19 @@ def build_outputs(stocks, cache, usd_idr, A, accepted, history, fx_weekly):
             stock["anomaly"] = localise(find_anomaly(m, cache[t], scores[t], market, prices.get(t), price_market, cfg))
             d = compared.get(stock["code"])
             stock["divergence"] = divergence.summary(d) if d else None
+            try:
+                test = cash_test.assess(m)
+            except Exception as e:      # one odd statement must not hide the stock
+                log(f"WARNING: {t}: cash test not calculated: {e!r}")
+                test = None
+            try:
+                stock["decision"] = None if is_blocked(m) else decision.assess(m, A["risk_free_rate"])
+            except Exception as e:
+                log(f"WARNING: {t}: decision questions not answered: {e!r}")
+                stock["decision"] = None
+            stock["cash"] = {"label": test["label"], **test["count"]} if test else None
+            if d:
+                d["cash"] = test
             out.append(stock)
         except Exception as e:
             failed[t] = f"scoring failed: {e}"
@@ -1751,7 +1832,7 @@ def main():
     store = read_json(CACHE_FILE, {})
     cache, usd_idr, fx_weekly = store.get("stocks", {}), store.get("usd_idr"), store.get("fx_weekly") or {}
     cache = {t: r for t, r in cache.items() if t in tickers}      # forget removed tickers
-    missing = [t for t in tickers if not cache.get(t, {}).get("long")]      # new, or without 10 years of prices
+    missing = [t for t in tickers if not cache.get(t, {}).get("long") or cache[t].get("saved") != SAVED]
     download_errors = {}
     fetched_ok = 0
 
