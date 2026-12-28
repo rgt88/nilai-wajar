@@ -91,7 +91,7 @@ def assess(m, bond):
     npl = m["manual"].get("npl_pct") or []
     balance = {**last, **{k: v for k, v in m["balance"].items() if v is not None}}
     q = questions(m, years, m["price"], bond, m["net_income"], trend, npl[-1]["value"] if npl else None, balance)
-    if q["strong"].get("ratio") is not None and m.get("net_debt_ebitda") is not None:      # the figure shown elsewhere
+    if m["model"] != "bank" and m.get("net_debt_ebitda") is not None and (m.get("ebitda") or 0) > 0:      # the figure shown elsewhere
         q["strong"]["ratio"] = m["net_debt_ebitda"]
         q["strong"]["ok"] = q["strong"]["net_cash"] or m["net_debt_ebitda"] < DEBT_LIMIT
     return {"verdict": verdict(q), "q": q, "yes": sum(v["ok"] is True for v in q.values())}

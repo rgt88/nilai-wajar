@@ -259,7 +259,9 @@ function renderScreener() {
     ? `${rows.length} ${rows.length === 1 ? "stock" : "stocks"}, ${cheap} undervalued${rows.some(isRough) ? `, ${rows.filter(isRough).length} rough estimates` : ""}`
     : state.tab === "watch" && !state.watch.size
       ? "Your watchlist is empty. Open a stock and tap Watch to add it."
-      : "No stocks match. Clear a filter or change the search.";
+      : state.query && !state.stocks.some((s) => `${s.code} ${s.name}`.toLowerCase().includes(state.query.trim().toLowerCase()))
+        ? `"${state.query.trim()}" belum ada di daftar. Aplikasi ini memantau ${state.stocks.length} saham, bukan semua saham BEI.`
+        : "No stocks match. Clear a filter or change the search.";
   $(".table-wrap").hidden = $("#col-help").hidden = !rows.length;
   const shown = state.helpFor && COLUMNS.find((c) => c.key === state.helpFor);
   $("#col-help").innerHTML = shown ? `<b>${shown.label}:</b> ${esc(COLUMN_HELP[shown.key])}` : "Ketuk judul kolom untuk mengurutkan dan melihat artinya.";

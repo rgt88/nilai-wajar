@@ -702,6 +702,7 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
     """Turn raw downloads into one flat dict of metrics, all in full rupiah."""
     m = {"ticker": raw["ticker"], "warnings": [], "manual": entries or {}}
     raw, m["corrections"], m["manual_rejected"] = apply_corrections(raw, m["manual"])
+    fixed_shares = []
     m["name"] = first(cfg.get("name"), raw.get("name"), raw["ticker"])
     m["sector"], m["industry"] = raw.get("sector"), raw.get("industry")
     m["ev_ebitda_anchor"] = num(cfg.get("ev_ebitda"))   # optional per-stock multiple from tickers.json
@@ -844,11 +845,18 @@ def build_metrics(raw, cfg, A, usd_idr, entries=None):
 
         # Share count at that time, restated for later splits.
         sh = y.get("shares") or shares
+        known = (cfg.get("past_shares") or {}).get(str(y["year"]))
+        if known and y.get("shares"):       # see "past_shares" in the README
+            sh = known
+            fixed_shares.append(y["year"])
         factor = math.prod([r for d, r in splits if d > y["date"]] or [1])
         if factor != 1 and abs(sh * factor / shares - 1) < abs(sh / shares - 1):
             sh *= factor
         y["adj_shares"] = sh
 
+    if fixed_shares:
+        m["corrections"] = [*m["corrections"], f"Share count of {fixed_shares[0]} to {fixed_shares[-1]} corrected: Yahoo raised it for "
+                                               "a later rights issue but left the old prices as they were."]
     m["yardsticks"], m["steps"] = multiple_history(m, raw)
     m["hist_pe"], m["hist_pb"], m["hist_ev_ebitda"] = (
         (m["yardsticks"].get(k) or {}).get("median") for k in ("pe", "pb", "ev_ebitda"))
